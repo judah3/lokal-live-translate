@@ -1,0 +1,48 @@
+export type ComputeMode = "cpu" | "cuda";
+export type TranscriptionPreset = "ultra_fast" | "balanced" | "high_accuracy" | "custom";
+
+export interface AppSettings {
+  sourceLanguage: string;
+  targetLanguage: string;
+  whisperModel: string;
+  translationModel: string;
+  computeMode: ComputeMode;
+  transcriptionPreset: TranscriptionPreset;
+  enableNlp: boolean;
+  enableRawWhisper: boolean;
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+}
+
+export interface EngineEvent {
+  type:
+    | "status"
+    | "model_status"
+    | "transcription_raw"
+    | "transcription_partial"
+    | "translation_partial"
+    | "transcription_final"
+    | "translation_final"
+    | "error";
+  payload: Record<string, unknown>;
+}
+
+export interface CaptureState {
+  listening: boolean;
+  activeAudio?: boolean;
+  latencyMs: number;
+  partialText: string;
+  partialTranslationText: string;
+  rawTranscriptLines: string[];
+  transcriptLines: string[];
+  translationLines: string[];
+  sentenceRowMap: Record<string, number>;
+  transcriptionModelStatus?: "not_downloaded" | "downloading" | "ready";
+  translationModelStatus?: "not_downloaded" | "downloading" | "ready";
+  runtimeDevice?: string;
+  runtimeComputeType?: string;
+  lastError?: string;
+}

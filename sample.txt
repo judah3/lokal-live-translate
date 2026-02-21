@@ -1,0 +1,31 @@
+
+Sample:
+--------------------
+-Hi, I was charged twice this month for Acme Cloud. I only have one subscription, so why am I seeing two charges on my card?
+
+-It’s john.doe@email.com 
+
+-And honestly, this isn’t the first time I’ve had billing issues. 
+
+-Upgrade? 
+
+-I never upgraded anything. Why am I being charged more? 
+
+-Nobody told me that would happen! I want that charge removed. 
+
+-Also, why did my subscription price increase from $29 to $39?
+
+- This is ridiculous. I’m thinking about canceling.
+--------------------
+
+Hola, me cobraron dos veces este mes por Acme Cloud. Solo tengo una suscripción, ¿por qué veo dos cargos en mi tarjeta?
+
+Soy john.doe@email.com. Y, sinceramente, no es la primera vez que tengo problemas de facturación.
+
+¿Mejorar? Nunca he mejorado nada. ¿Por qué me cobran más?
+
+¡Nadie me dijo que pasaría! Quiero que me quiten ese cargo.
+
+Además, ¿por qué aumentó el precio de mi suscripción de $29 a $39?
+
+Esto es ridículo. Estoy pensando en cancelarla.
