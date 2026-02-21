@@ -5,9 +5,9 @@
   "description": "Lokal LiveTranslate desktop app",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev": "concurrently --kill-others-on-fail \"npm:dev:renderer\" \"npm:dev:electron\"",
     "dev:renderer": "vite",
-    "dev:electron": "npm run build:electron && wait-on tcp:5173 && cross-env NODE_ENV=development electron .",
+    "dev:electron": "npm run build:electron && wait-on tcp:5173 && cross-env NODE_ENV=development node scripts/run-electron-dev.cjs",
     "build": "npm run build:renderer && npm run build:electron",
     "build:renderer": "vite build",
     "build:electron": "tsc -p tsconfig.electron.json",
@@ -49,6 +49,10 @@
     ],
     "extraResources": [
       {
+        "from": "src/images/juda_logo.png",
+        "to": "runtime/juda_logo.png"
+      },
+      {
         "from": "build-runtime/python-engine",
         "to": "runtime/python-engine"
       },
@@ -62,6 +66,7 @@
         "nsis"
       ],
       "artifactName": "LoKal-LiveTranslate-Setup-${version}.${ext}",
+      "icon": "src/images/juda_logo.png",
       "signAndEditExecutable": false
     },
     "nsis": {

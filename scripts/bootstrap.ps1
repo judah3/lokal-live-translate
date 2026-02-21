@@ -1,8 +1,55 @@
 param(
-  [string]$Python = "python"
+  [string]$Python = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+function Require-Command {
+  param([string]$Name, [string]$Hint)
+  if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
+    throw "$Name is not available in PATH. $Hint"
+  }
+}
+
+function Resolve-PythonLauncher {
+  param([string]$Preferred)
+
+  if ($Preferred) {
+    $preferredCmd = Get-Command $Preferred -ErrorAction SilentlyContinue
+    if ($preferredCmd) {
+      return @{ Bin = $Preferred; Args = @() }
+    }
+  }
+
+  $pyCmd = Get-Command py -ErrorAction SilentlyContinue
+  if ($pyCmd) {
+    return @{ Bin = "py"; Args = @("-3") }
+  }
+
+  $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+  if ($pythonCmd) {
+    return @{ Bin = "python"; Args = @() }
+  }
+
+  throw "Python launcher not found. Install Python 3.10+ and ensure 'py' or 'python' is available in PATH."
+}
+
+Require-Command -Name npm -Hint "Install Node.js 20+."
+Require-Command -Name dotnet -Hint "Install .NET SDK 8.0+."
+
+$pythonLauncher = Resolve-PythonLauncher -Preferred $Python
+$pythonBin = [string]$pythonLauncher.Bin
+$pythonArgs = [string[]]$pythonLauncher.Args
+$pythonImportCheck = "import numpy, websockets, faster_whisper, transformers, torch, sentencepiece, langdetect"
+$pythonPackages = @(
+  "numpy==2.2.1",
+  "websockets==12.0",
+  "faster-whisper==1.1.1",
+  "transformers==4.47.1",
+  "torch>=2.4.0",
+  "sentencepiece==0.2.0",
+  "langdetect==1.0.9"
+)
 
 Write-Host "[1/3] Installing Electron dependencies..."
 Push-Location "$PSScriptRoot\..\electron-app"
@@ -12,11 +59,19 @@ Pop-Location
 Write-Host "[2/3] Installing Python engine dependencies..."
 Push-Location "$PSScriptRoot\..\python-engine"
 if (-not (Test-Path .venv)) {
-  & $Python -m venv .venv
+  Write-Host "Creating Python venv with '$pythonBin'..."
+  & $pythonBin @pythonArgs -m venv .venv
 }
-. .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -e .
+
+$venvPython = Join-Path (Resolve-Path ".venv").Path "Scripts\python.exe"
+if (-not (Test-Path $venvPython)) {
+  throw "Python venv is missing '$venvPython'."
+}
+
+& $venvPython -m pip install --upgrade pip
+& $venvPython -m pip install @pythonPackages
+& $venvPython -m pip install -e .
+& $venvPython -c $pythonImportCheck
 Pop-Location
 
 Write-Host "[3/3] Restoring C# dependencies..."

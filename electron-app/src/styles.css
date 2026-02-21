@@ -118,6 +118,7 @@ select:disabled,
 .status-bar {
   display: flex;
   justify-content: space-between;
+  gap: 12px;
   border-top: 1px solid rgba(142, 171, 232, 0.2);
   padding-top: 12px;
   font-size: 26px;
@@ -125,6 +126,28 @@ select:disabled,
 
 .status.listening {
   color: #65d37d;
+}
+
+.status-detail {
+  white-space: pre-wrap;
+  text-align: right;
+  font-size: 15px;
+  max-width: 72%;
+}
+
+.status-detail.error {
+  color: #ffd2d5;
+}
+
+.startup-info {
+  display: grid;
+  gap: 4px;
+  border: 1px solid rgba(142, 171, 232, 0.22);
+  border-radius: 10px;
+  background: rgba(14, 24, 47, 0.64);
+  padding: 10px 12px;
+  font-size: 13px;
+  color: #d2e1ff;
 }
 
 .modal-overlay {

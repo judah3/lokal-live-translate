@@ -26,6 +26,7 @@ export function App() {
   const [audioListening, setAudioListening] = useState(false);
   const [audioError, setAudioError] = useState<string | undefined>();
   const [isBooting, setIsBooting] = useState(true);
+  const [loadingInfo, setLoadingInfo] = useState("Preparing runtime...");
   const [isTogglingCapture, setIsTogglingCapture] = useState(false);
   const [uiActiveAudio, setUiActiveAudio] = useState(false);
   const idleHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,17 +38,29 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
+    if (!window.lokal) {
+      setAudioError("Electron bridge unavailable. Restart the app.");
+      setLoadingInfo("Startup failed.");
+      setIsBooting(false);
+      return;
+    }
     const run = async () => {
       try {
         setIsBooting(true);
+        setLoadingInfo("Starting backend services...");
         await window.lokal.startBackends();
+        setLoadingInfo("Loading audio devices...");
         const available = await window.lokal.listAudioDevices();
         setDevices(available);
         if (available.length > 0) {
           setDeviceId(available[0].id);
+          setLoadingInfo(`Ready. Found ${available.length} audio device${available.length === 1 ? "" : "s"}.`);
+        } else {
+          setLoadingInfo("Ready. No output audio devices detected.");
         }
       } catch (error) {
-        setAudioError(error instanceof Error ? error.message : "Failed to start services");
+        setAudioError(toDisplayErrorMessage(error));
+        setLoadingInfo("Startup failed.");
       } finally {
         setIsBooting(false);
       }
@@ -93,6 +106,9 @@ export function App() {
     };
   }, [activeAudio, listening]);
   useEffect(() => {
+    if (!window.lokal?.setAlwaysOnTop) {
+      return;
+    }
     void window.lokal.setAlwaysOnTop(listening);
     return () => {
       void window.lokal.setAlwaysOnTop(false);
@@ -111,6 +127,16 @@ export function App() {
     [settings.enableRawWhisper, state.rawTranscriptLines, state.transcriptLines]
   );
   const translationText = useMemo(() => state.translationLines.join("\n"), [state.translationLines]);
+  const statusDetail =
+    audioError ||
+    state.lastError ||
+    (isBooting
+      ? `Initializing services... ${loadingInfo}`
+      : isTogglingCapture
+        ? (listening ? "Stopping capture..." : "Starting capture...")
+        : "") ||
+    `${state.runtimeDevice ? `Mode: ${state.runtimeDevice}/${state.runtimeComputeType || "auto"} | ` : ""}Latency: ${state.latencyMs}ms`;
+  const hasError = Boolean(audioError || state.lastError);
 
   const handleToggleListening = async () => {
     if (controlsBusy) {
@@ -154,20 +180,18 @@ export function App() {
         <LivePanel title="Live Translation" text={translationText} partial={state.partialTranslationText} />
       </div>
 
+      {isBooting ? (
+        <section className="startup-info">
+          <strong>Loading...</strong>
+          <span>{loadingInfo}</span>
+        </section>
+      ) : null}
+
       <footer className="status-bar">
         <span className={listening ? "status listening" : "status"}>
           {listening ? (uiActiveAudio ? "Listening..." : "Idle (no audio)") : "Idle"}
         </span>
-        <span>
-          {audioError ||
-            state.lastError ||
-            (isBooting
-              ? "Initializing services..."
-              : isTogglingCapture
-                ? (listening ? "Stopping capture..." : "Starting capture...")
-                : "") ||
-            `${state.runtimeDevice ? `Mode: ${state.runtimeDevice}/${state.runtimeComputeType || "auto"} | ` : ""}Latency: ${state.latencyMs}ms`}
-        </span>
+        <span className={hasError ? "status-detail error" : "status-detail"}>{statusDetail}</span>
       </footer>
 
       <SettingsModal
@@ -222,4 +246,28 @@ function persistSettings(settings: AppSettings): void {
   } catch {
     // Best-effort only.
   }
+}
+
+function toDisplayErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "Failed to start services");
+  let cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*/, "");
+  cleaned = cleaned.replace(/^Error:\s*/, "");
+
+  if (!cleaned.startsWith("Unable to start Python engine. Tried:")) {
+    return cleaned;
+  }
+
+  const attempts = cleaned
+    .replace("Unable to start Python engine. Tried:", "")
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  const formattedAttempts = attempts.length > 0 ? attempts.map((part) => `- ${part}`).join("\n") : "- No launch attempts reported.";
+  return [
+    "Unable to start Python engine.",
+    "Attempts:",
+    formattedAttempts,
+    "Run ./scripts/bootstrap.ps1 to install Python dependencies."
+  ].join("\n");
 }

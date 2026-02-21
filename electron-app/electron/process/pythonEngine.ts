@@ -7,8 +7,15 @@ interface PythonEngineOptions {
   workingDir: string;
 }
 
+interface PythonLauncher {
+  bin: string;
+  args: string[];
+  label: string;
+}
+
 export class PythonEngineProcess {
   private child: ChildProcessWithoutNullStreams | null = null;
+  private usingExternalServer = false;
 
   constructor(private readonly options: PythonEngineOptions) {}
 
@@ -17,35 +24,32 @@ export class PythonEngineProcess {
       return;
     }
 
-    const pythonBin = this.resolvePythonExecutable();
-    this.child = spawn(pythonBin, ["-m", "app.main"], {
-      cwd: this.options.workingDir,
-      env: process.env,
-      stdio: "pipe"
-    });
+    if (await this.isServerReady()) {
+      this.usingExternalServer = true;
+      return;
+    }
 
-    this.child.stderr.on("data", (chunk) => {
-      const text = String(chunk);
-      if (text.trim()) {
-        process.stderr.write(`[python] ${text}`);
+    const launchers = this.resolvePythonLaunchers();
+    const errors: string[] = [];
+
+    for (const launcher of launchers) {
+      try {
+        await this.startWithLauncher(launcher);
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(`${launcher.label}: ${message}`);
       }
-    });
+    }
 
-    this.child.stdout.on("data", (chunk) => {
-      const text = String(chunk);
-      if (text.trim()) {
-        process.stdout.write(`[python] ${text}`);
-      }
-    });
-
-    this.child.on("exit", () => {
-      this.child = null;
-    });
-
-    await this.waitUntilReady();
+    throw new Error(`Unable to start Python engine. Tried: ${errors.join(" | ")}`);
   }
 
   async stop(): Promise<void> {
+    if (this.usingExternalServer) {
+      this.usingExternalServer = false;
+      return;
+    }
     if (!this.child) {
       return;
     }
@@ -77,6 +81,10 @@ export class PythonEngineProcess {
   }
 
   private async waitUntilReady(): Promise<void> {
+    if (await this.isServerReady()) {
+      return;
+    }
+
     const ws = await import("ws");
     const start = Date.now();
     while (Date.now() - start < 30000) {
@@ -97,11 +105,143 @@ export class PythonEngineProcess {
     throw new Error("Python engine did not become ready in time.");
   }
 
-  private resolvePythonExecutable(): string {
-    const venvPython = path.join(this.options.workingDir, ".venv", "Scripts", "python.exe");
-    if (existsSync(venvPython)) {
-      return venvPython;
+  private async isServerReady(): Promise<boolean> {
+    const ws = await import("ws");
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const socket: WebSocket = new ws.WebSocket("ws://127.0.0.1:8765/ws");
+        const timer = setTimeout(() => {
+          try {
+            socket.close();
+          } catch {
+            // best effort
+          }
+          reject(new Error("websocket readiness timeout"));
+        }, 1200);
+        socket.on("open", () => {
+          clearTimeout(timer);
+          socket.close();
+          resolve();
+        });
+        socket.on("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      return true;
+    } catch {
+      return false;
     }
-    return "python";
+  }
+
+  private resolvePythonLaunchers(): PythonLauncher[] {
+    const venvPython = path.join(this.options.workingDir, ".venv", "Scripts", "python.exe");
+    const launchers: PythonLauncher[] = [];
+
+    if (existsSync(venvPython)) {
+      launchers.push({
+        bin: venvPython,
+        args: ["-m", "app.main"],
+        label: "venv python"
+      });
+    }
+
+    if (process.platform === "win32") {
+      launchers.push({
+        bin: "py",
+        args: ["-3", "-m", "app.main"],
+        label: "py launcher"
+      });
+    }
+
+    launchers.push({
+      bin: "python",
+      args: ["-m", "app.main"],
+      label: "python in PATH"
+    });
+
+    return launchers;
+  }
+
+  private async startWithLauncher(launcher: PythonLauncher): Promise<void> {
+    const child = spawn(launcher.bin, launcher.args, {
+      cwd: this.options.workingDir,
+      env: process.env,
+      stdio: "pipe"
+    });
+
+    this.child = child;
+
+    child.stderr.on("data", (chunk) => {
+      const text = String(chunk);
+      if (text.trim()) {
+        process.stderr.write(`[python] ${text}`);
+      }
+    });
+
+    child.stdout.on("data", (chunk) => {
+      const text = String(chunk);
+      if (text.trim()) {
+        process.stdout.write(`[python] ${text}`);
+      }
+    });
+
+    const started = await new Promise<boolean>((resolve, reject) => {
+      let settled = false;
+
+      const onError = (err: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.child = null;
+        reject(err);
+      };
+
+      const onExit = (code: number | null) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        this.child = null;
+        reject(new Error(`Python process exited early (code=${code ?? "unknown"})`));
+      };
+
+      child.once("error", onError);
+      child.once("exit", onExit);
+
+      this.waitUntilReady()
+        .then(() => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          child.off("error", onError);
+          child.off("exit", onExit);
+          child.on("exit", () => {
+            this.child = null;
+          });
+          resolve(true);
+        })
+        .catch((error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          child.off("error", onError);
+          child.off("exit", onExit);
+          try {
+            child.kill();
+          } catch {
+            // best effort
+          }
+          this.child = null;
+          reject(error);
+        });
+    });
+
+    if (!started) {
+      throw new Error("Python did not start");
+    }
   }
 }

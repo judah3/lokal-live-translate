@@ -8,3 +8,8 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>
 );
+
+const boot = document.getElementById("app-boot");
+if (boot) {
+  window.setTimeout(() => boot.remove(), 0);
+}
