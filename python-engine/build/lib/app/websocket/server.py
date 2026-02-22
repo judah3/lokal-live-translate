@@ -35,6 +35,7 @@ STATUS_EMIT_INTERVAL_SECONDS = 0.15
 FORCED_FINALIZE_INTERVAL_SECONDS = 5.5
 FORCED_FINALIZE_MIN_WORDS = 18
 MAX_PARTIAL_TRANSLATION_CHARS = 320
+PARTIAL_STALL_FINALIZE_SECONDS = 3.4
 WS_PING_INTERVAL_SECONDS = 20
 WS_PING_TIMEOUT_SECONDS = 90
 
@@ -64,6 +65,7 @@ class EngineServer:
         self._last_status_emit_ts = 0.0
         self._last_partial_translation_ts = 0.0
         self._last_forced_finalize_ts = 0.0
+        self._last_partial_change_ts = 0.0
         self._latest_segment_timestamps: list[dict[str, object]] = []
         self._final_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=200)
         self._partial_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=1)
@@ -160,6 +162,7 @@ class EngineServer:
             self._audio_active = False
             self._rms_ema = 0.0
             self._last_status_emit_ts = 0.0
+            self._last_partial_change_ts = 0.0
             if not self._audio_clients:
                 await self._broadcast({"type": "status", "payload": {"listening": False, "activeAudio": False, "latencyMs": 0, "rms": self._rms_ema}})
 
@@ -231,6 +234,7 @@ class EngineServer:
             self._next_sentence_id = 0
             self._last_partial_translation_ts = 0.0
             self._last_forced_finalize_ts = 0.0
+            self._last_partial_change_ts = 0.0
             self._latest_segment_timestamps = []
             self._partial_translation_seq = 0
             self._recent_finalized.clear()
@@ -352,6 +356,16 @@ class EngineServer:
                         },
                     }
                 )
+                continue
+
+            if (
+                self._latest_stable_partial.strip()
+                and self._last_partial_change_ts > 0
+                and (now - self._last_partial_change_ts) >= PARTIAL_STALL_FINALIZE_SECONDS
+            ):
+                config = await self._config_store.get()
+                await self._finalize_pending_partial(config)
+                self._last_partial_change_ts = now
 
     async def _process_transcript(self, transcript_result: dict[str, Any], config: RuntimeConfig) -> None:
         raw_text = self._nlp.normalize_text(str(transcript_result.get("text", "")))
@@ -369,6 +383,7 @@ class EngineServer:
 
         if stable_partial != self._latest_stable_partial:
             self._latest_stable_partial = stable_partial
+            self._last_partial_change_ts = time.perf_counter()
             if config.enable_raw_whisper and stable_partial:
                 await self._broadcast(
                     {
@@ -401,6 +416,7 @@ class EngineServer:
             next_partial = str(forced.get("partial", "")).strip()
             if next_partial != self._latest_stable_partial:
                 self._latest_stable_partial = next_partial
+                self._last_partial_change_ts = time.perf_counter()
                 await self._broadcast(
                     {
                         "type": "transcription_partial",
