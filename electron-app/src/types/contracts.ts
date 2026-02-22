@@ -33,6 +33,7 @@ export interface EngineEvent {
 export interface CaptureState {
   listening: boolean;
   activeAudio?: boolean;
+  rms?: number;
   latencyMs: number;
   partialText: string;
   partialTranslationText: string;

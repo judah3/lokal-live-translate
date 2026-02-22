@@ -6,6 +6,10 @@ import { PythonEngineProcess } from "./process/pythonEngine";
 let mainWindow: BrowserWindow | null = null;
 let python: PythonEngineProcess | null = null;
 let audio: AudioServiceProcess | null = null;
+let backendsRunning = false;
+let backendStartPromise: Promise<void> | null = null;
+let backendStopPromise: Promise<void> | null = null;
+let backendLeaseCount = 0;
 
 function resolveRepoRoot(): string {
   // Dev main process runs from electron-app/dist-electron.
@@ -90,16 +94,82 @@ app.whenReady().then(() => {
     if (!python || !audio) {
       throw new Error("Runtime services not initialized");
     }
-    await python.start();
-    await audio.start();
+    backendLeaseCount += 1;
+    if (backendsRunning) {
+      return;
+    }
+    if (backendStartPromise) {
+      await backendStartPromise;
+      return;
+    }
+    if (backendStopPromise) {
+      await backendStopPromise;
+    }
+
+    backendStartPromise = (async () => {
+      await python.start();
+      await audio.start();
+      backendsRunning = true;
+    })();
+
+    try {
+      await backendStartPromise;
+    } catch (error) {
+      backendsRunning = false;
+      backendLeaseCount = Math.max(0, backendLeaseCount - 1);
+      try {
+        await audio.stop();
+      } catch {
+        // Ignore cleanup failures after startup failure.
+      }
+      try {
+        await python.stop();
+      } catch {
+        // Ignore cleanup failures after startup failure.
+      }
+      throw error;
+    } finally {
+      backendStartPromise = null;
+    }
   });
 
   ipcMain.handle("backend:stop", async () => {
     if (!python || !audio) {
       return;
     }
-    await audio.stop();
-    await python.stop();
+    if (backendLeaseCount > 0) {
+      backendLeaseCount -= 1;
+    }
+    if (backendLeaseCount > 0) {
+      return;
+    }
+    if (!backendsRunning && !backendStartPromise) {
+      return;
+    }
+    if (backendStopPromise) {
+      await backendStopPromise;
+      return;
+    }
+
+    backendStopPromise = (async () => {
+      if (backendStartPromise) {
+        try {
+          await backendStartPromise;
+        } catch {
+          // Continue shutdown after a failed startup attempt.
+        }
+      }
+      await audio.stop();
+      await python.stop();
+      backendsRunning = false;
+      backendLeaseCount = 0;
+    })();
+
+    try {
+      await backendStopPromise;
+    } finally {
+      backendStopPromise = null;
+    }
   });
 
   ipcMain.handle("audio:listDevices", async () => {
@@ -150,12 +220,21 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", async () => {
+  backendLeaseCount = 0;
+  if (backendStartPromise) {
+    try {
+      await backendStartPromise;
+    } catch {
+      // Continue shutdown path.
+    }
+  }
   if (audio) {
     await audio.stop();
   }
   if (python) {
     await python.stop();
   }
+  backendsRunning = false;
   if (process.platform !== "darwin") {
     app.quit();
   }

@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, CaptureState, EngineEvent } from "../types/contracts";
 
+const STREAM_FLUSH_MS = 200;
+const URGENT_EVENTS = new Set<EngineEvent["type"]>([
+  "status",
+  "model_status",
+  "transcription_final",
+  "translation_final",
+  "error"
+]);
+
 const initialState: CaptureState = {
   listening: false,
   activeAudio: false,
+  rms: 0,
   latencyMs: 0,
   partialText: "",
   partialTranslationText: "",
@@ -17,10 +27,46 @@ export function useEngineSocket(settings: AppSettings) {
   const [state, setState] = useState<CaptureState>(initialState);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushDueAtRef = useRef<number>(0);
+  const pendingEventsRef = useRef<EngineEvent[]>([]);
   const closedRef = useRef(false);
 
   useEffect(() => {
     closedRef.current = false;
+
+    const flushBufferedEvents = () => {
+      if (pendingEventsRef.current.length === 0) {
+        return;
+      }
+      const events = pendingEventsRef.current;
+      pendingEventsRef.current = [];
+      setState((prev) => events.reduce(reduceState, prev));
+    };
+
+    const scheduleFlush = (delayMs: number) => {
+      if (closedRef.current) {
+        return;
+      }
+      const dueAt = Date.now() + delayMs;
+      if (flushTimerRef.current && flushDueAtRef.current <= dueAt) {
+        return;
+      }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+      }
+      flushDueAtRef.current = dueAt;
+      flushTimerRef.current = setTimeout(() => {
+        flushTimerRef.current = null;
+        flushDueAtRef.current = 0;
+        flushBufferedEvents();
+      }, delayMs);
+    };
+
+    const enqueueEvent = (msg: EngineEvent) => {
+      pendingEventsRef.current.push(msg);
+      scheduleFlush(URGENT_EVENTS.has(msg.type) ? 0 : STREAM_FLUSH_MS);
+    };
 
     const connect = () => {
       if (closedRef.current) {
@@ -37,7 +83,7 @@ export function useEngineSocket(settings: AppSettings) {
       ws.onmessage = (event) => {
         try {
           const msg: EngineEvent = JSON.parse(String(event.data));
-          setState((prev) => reduceState(prev, msg));
+          enqueueEvent(msg);
         } catch {
           setState((prev) => ({ ...prev, lastError: "Invalid engine payload" }));
         }
@@ -61,6 +107,10 @@ export function useEngineSocket(settings: AppSettings) {
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
       }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+      }
+      pendingEventsRef.current = [];
       wsRef.current?.close();
       wsRef.current = null;
     };
@@ -75,6 +125,12 @@ export function useEngineSocket(settings: AppSettings) {
   const api = useMemo(
     () => ({
       clear: () => {
+        if (flushTimerRef.current) {
+          clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+          flushDueAtRef.current = 0;
+        }
+        pendingEventsRef.current = [];
         setState(initialState);
         if (wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: "clear" }));
@@ -110,6 +166,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
         ...prev,
         listening: nextListening,
         activeAudio: nextActiveAudio,
+        rms: Number(msg.payload.rms ?? prev.rms ?? 0),
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs),
         transcriptLines,
         translationLines,

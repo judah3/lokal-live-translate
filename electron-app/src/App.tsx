@@ -44,14 +44,28 @@ export function App() {
       setIsBooting(false);
       return;
     }
+    let cancelled = false;
+    let startedBackends = false;
+    const startBackendsPromise = (async () => {
+      await window.lokal.startBackends();
+      startedBackends = true;
+    })();
+
     const run = async () => {
       try {
         setIsBooting(true);
         setLoadingInfo("Starting backend services...");
-        await window.lokal.startBackends();
+        await startBackendsPromise;
+        if (cancelled) {
+          return;
+        }
         setLoadingInfo("Loading audio devices...");
         const available = await window.lokal.listAudioDevices();
+        if (cancelled) {
+          return;
+        }
         setDevices(available);
+        setAudioError(undefined);
         if (available.length > 0) {
           setDeviceId(available[0].id);
           setLoadingInfo(`Ready. Found ${available.length} audio device${available.length === 1 ? "" : "s"}.`);
@@ -74,8 +88,18 @@ export function App() {
     });
 
     return () => {
+      cancelled = true;
       off();
-      void window.lokal.stopBackends();
+      void (async () => {
+        try {
+          await startBackendsPromise;
+        } catch {
+          // Startup failed; no running backends to stop.
+        }
+        if (startedBackends) {
+          await window.lokal.stopBackends();
+        }
+      })();
     };
   }, []);
 
@@ -135,7 +159,7 @@ export function App() {
       : isTogglingCapture
         ? (listening ? "Stopping capture..." : "Starting capture...")
         : "") ||
-    `${state.runtimeDevice ? `Mode: ${state.runtimeDevice}/${state.runtimeComputeType || "auto"} | ` : ""}Latency: ${state.latencyMs}ms`;
+    `${state.runtimeDevice ? `Mode: ${state.runtimeDevice}/${state.runtimeComputeType || "auto"} | ` : ""}Latency: ${state.latencyMs}ms | RMS: ${(state.rms ?? 0).toFixed(4)}`;
   const hasError = Boolean(audioError || state.lastError);
 
   const handleToggleListening = async () => {
