@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, CaptureState, EngineEvent } from "../types/contracts";
 
 const STREAM_FLUSH_MS = 200;
+const RECONNECT_BASE_MS = 900;
+const RECONNECT_MAX_MS = 8000;
+const MAX_CONVERSATION_LINES = 900;
 const URGENT_EVENTS = new Set<EngineEvent["type"]>([
   "status",
   "model_status",
@@ -27,6 +30,7 @@ export function useEngineSocket(settings: AppSettings) {
   const [state, setState] = useState<CaptureState>(initialState);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const flushDueAtRef = useRef<number>(0);
   const pendingEventsRef = useRef<EngineEvent[]>([]);
@@ -76,6 +80,7 @@ export function useEngineSocket(settings: AppSettings) {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttemptRef.current = 0;
         setState((prev) => ({ ...prev, lastError: undefined }));
         ws.send(JSON.stringify({ type: "update_config", payload: settings }));
       };
@@ -97,7 +102,11 @@ export function useEngineSocket(settings: AppSettings) {
         if (closedRef.current) {
           return;
         }
-        reconnectTimer.current = setTimeout(connect, 1200);
+        wsRef.current = null;
+        reconnectAttemptRef.current += 1;
+        const delayMs = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (2 ** (reconnectAttemptRef.current - 1)));
+        setState((prev) => ({ ...prev, lastError: "Engine disconnected. Reconnecting..." }));
+        reconnectTimer.current = setTimeout(connect, delayMs);
       };
     };
 
@@ -161,8 +170,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
       const translationLines = shouldInsertPauseGap
         ? [...prev.translationLines, ""]
         : prev.translationLines;
-
-      return {
+      const nextState = {
         ...prev,
         listening: nextListening,
         activeAudio: nextActiveAudio,
@@ -175,6 +183,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
         runtimeDevice: String(msg.payload.device ?? prev.runtimeDevice ?? ""),
         runtimeComputeType: String(msg.payload.computeType ?? prev.runtimeComputeType ?? "")
       };
+      return trimConversationLines(nextState, MAX_CONVERSATION_LINES);
       }
     case "transcription_partial":
       return {
@@ -226,7 +235,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
       const sentenceRowMap = sentenceId
         ? { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
         : prev.sentenceRowMap;
-      return {
+      return trimConversationLines({
         ...prev,
         transcriptLines,
         translationLines,
@@ -234,7 +243,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
         partialText: "",
         partialTranslationText: "",
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
-      };
+      }, MAX_CONVERSATION_LINES);
       }
     case "translation_final":
       {
@@ -245,19 +254,42 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
       const sentenceRowMap = sentenceId
         ? { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
         : prev.sentenceRowMap;
-      return {
+      return trimConversationLines({
         ...prev,
         transcriptLines,
         translationLines,
         sentenceRowMap,
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
-      };
+      }, MAX_CONVERSATION_LINES);
       }
     case "error":
       return { ...prev, lastError: String(msg.payload.message ?? "Unknown error") };
     default:
       return prev;
   }
+}
+
+function trimConversationLines(state: CaptureState, maxLines: number): CaptureState {
+  const total = Math.max(state.transcriptLines.length, state.translationLines.length);
+  if (total <= maxLines) {
+    return state;
+  }
+
+  const cut = total - maxLines;
+  const transcriptLines = state.transcriptLines.slice(cut);
+  const translationLines = state.translationLines.slice(cut);
+  const sentenceRowMap = Object.fromEntries(
+    Object.entries(state.sentenceRowMap)
+      .map(([sentenceId, rowIndex]) => [sentenceId, rowIndex - cut] as const)
+      .filter(([, rowIndex]) => rowIndex >= 0)
+  );
+
+  return {
+    ...state,
+    transcriptLines,
+    translationLines,
+    sentenceRowMap
+  };
 }
 
 function ensureLineLength(lines: string[], targetLength: number): string[] {

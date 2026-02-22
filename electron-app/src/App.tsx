@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Toolbar } from "./components/Toolbar";
 import { LivePanel } from "./components/LivePanel";
 import { SettingsModal } from "./components/SettingsModal";
@@ -146,11 +146,8 @@ export function App() {
         ? "Stopping capture..."
         : "Starting capture..."
       : undefined;
-  const transcriptText = useMemo(
-    () => (settings.enableRawWhisper ? state.rawTranscriptLines.join("\n") : state.transcriptLines.join("\n")),
-    [settings.enableRawWhisper, state.rawTranscriptLines, state.transcriptLines]
-  );
-  const translationText = useMemo(() => state.translationLines.join("\n"), [state.translationLines]);
+  const transcriptLines = settings.enableRawWhisper ? state.rawTranscriptLines : state.transcriptLines;
+  const translationLines = state.translationLines;
   const statusDetail =
     audioError ||
     state.lastError ||
@@ -200,8 +197,8 @@ export function App() {
       />
 
       <div className="grid">
-        <LivePanel title="Live Transcription" text={transcriptText} partial={state.partialText} />
-        <LivePanel title="Live Translation" text={translationText} partial={state.partialTranslationText} />
+        <LivePanel title="Live Transcription" lines={transcriptLines} partial={state.partialText} />
+        <LivePanel title="Live Translation" lines={translationLines} partial={state.partialTranslationText} />
       </div>
 
       {isBooting ? (

@@ -35,6 +35,8 @@ STATUS_EMIT_INTERVAL_SECONDS = 0.15
 FORCED_FINALIZE_INTERVAL_SECONDS = 5.5
 FORCED_FINALIZE_MIN_WORDS = 18
 MAX_PARTIAL_TRANSLATION_CHARS = 320
+WS_PING_INTERVAL_SECONDS = 20
+WS_PING_TIMEOUT_SECONDS = 90
 
 
 class EngineServer:
@@ -76,7 +78,13 @@ class EngineServer:
         idle_task = asyncio.create_task(self._idle_monitor(), name="idle-monitor")
         partial_translation_task = asyncio.create_task(self._partial_translation_worker(), name="partial-translation-worker")
         final_translation_task = asyncio.create_task(self._final_translation_worker(), name="final-translation-worker")
-        async with serve(self._route_handler, self._host, self._port, ping_interval=20, ping_timeout=30):
+        async with serve(
+            self._route_handler,
+            self._host,
+            self._port,
+            ping_interval=WS_PING_INTERVAL_SECONDS,
+            ping_timeout=WS_PING_TIMEOUT_SECONDS,
+        ):
             logger.info("Engine server listening at ws://%s:%s", self._host, self._port)
             await asyncio.Future()
 
