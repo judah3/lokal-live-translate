@@ -264,10 +264,14 @@ function toDisplayErrorMessage(error: unknown): string {
     .filter(Boolean);
 
   const formattedAttempts = attempts.length > 0 ? attempts.map((part) => `- ${part}`).join("\n") : "- No launch attempts reported.";
+  const hasBundledAttempt = attempts.some((part) => part.toLowerCase().startsWith("bundled python:"));
+  const recoveryHint = hasBundledAttempt
+    ? "Repair or reinstall the app using the installer to restore bundled runtime files."
+    : "Run ./scripts/bootstrap.ps1 to install Python dependencies.";
   return [
     "Unable to start Python engine.",
     "Attempts:",
     formattedAttempts,
-    "Run ./scripts/bootstrap.ps1 to install Python dependencies."
+    recoveryHint
   ].join("\n");
 }

@@ -66,7 +66,7 @@
         "nsis"
       ],
       "artifactName": "LoKal-LiveTranslate-Setup-${version}.${ext}",
-      "icon": "src/images/juda_logo.png",
+      "icon": "build-assets/juda_logo_256.png",
       "signAndEditExecutable": false
     },
     "nsis": {

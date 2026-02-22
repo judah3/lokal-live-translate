@@ -21,17 +21,26 @@ function Resolve-PythonLauncher {
     }
   }
 
+  $compatibleVersions = @("3.12", "3.11", "3.10")
   $pyCmd = Get-Command py -ErrorAction SilentlyContinue
   if ($pyCmd) {
-    return @{ Bin = "py"; Args = @("-3") }
+    foreach ($version in $compatibleVersions) {
+      & py "-$version" -c "import sys" 2>$null | Out-Null
+      if ($LASTEXITCODE -eq 0) {
+        return @{ Bin = "py"; Args = @("-$version") }
+      }
+    }
   }
 
   $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
   if ($pythonCmd) {
-    return @{ Bin = "python"; Args = @() }
+    $version = (& python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null).Trim()
+    if ($LASTEXITCODE -eq 0 -and $compatibleVersions -contains $version) {
+      return @{ Bin = "python"; Args = @() }
+    }
   }
 
-  throw "Python launcher not found. Install Python 3.10+ and ensure 'py' or 'python' is available in PATH."
+  throw "Compatible Python launcher not found. Install Python 3.10-3.12 and ensure 'py -3.12' or 'python' is available in PATH."
 }
 
 Require-Command -Name npm -Hint "Install Node.js 20+."

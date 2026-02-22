@@ -136,7 +136,16 @@ export class PythonEngineProcess {
 
   private resolvePythonLaunchers(): PythonLauncher[] {
     const venvPython = path.join(this.options.workingDir, ".venv", "Scripts", "python.exe");
+    const bundledPython = path.join(this.options.workingDir, "python", "python.exe");
     const launchers: PythonLauncher[] = [];
+
+    if (existsSync(bundledPython)) {
+      launchers.push({
+        bin: bundledPython,
+        args: ["-m", "app.main"],
+        label: "bundled python"
+      });
+    }
 
     if (existsSync(venvPython)) {
       launchers.push({
