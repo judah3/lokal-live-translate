@@ -29,9 +29,10 @@ export function App() {
   const [loadingInfo, setLoadingInfo] = useState("Preparing runtime...");
   const [isTogglingCapture, setIsTogglingCapture] = useState(false);
   const [uiActiveAudio, setUiActiveAudio] = useState(false);
+  const [liveCaptionMode, setLiveCaptionMode] = useState(true);
   const idleHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { state, clear } = useEngineSocket(settings);
+  const { state, clear } = useEngineSocket(settings, { liveCaptionMode });
 
   useEffect(() => {
     persistSettings(settings);
@@ -148,6 +149,14 @@ export function App() {
       : undefined;
   const transcriptLines = settings.enableRawWhisper ? state.rawTranscriptLines : state.transcriptLines;
   const translationLines = state.translationLines;
+  const currentTranscriptFinal = String(transcriptLines[transcriptLines.length - 1] ?? "").trim();
+  const currentTranslationFinal = String(translationLines[translationLines.length - 1] ?? "").trim();
+  const retainedTranscriptFinal = useRetainedCaptionLine(currentTranscriptFinal, liveCaptionMode);
+  const retainedTranslationFinal = useRetainedCaptionLine(currentTranslationFinal, liveCaptionMode);
+  const pendingTranslationRows = Object.entries(state.pendingTranslationSentenceIds)
+    .filter(([, pending]) => Boolean(pending))
+    .map(([sentenceId]) => state.sentenceRowMap[sentenceId])
+    .filter((rowIndex): rowIndex is number => typeof rowIndex === "number" && rowIndex >= 0);
   const statusDetail =
     audioError ||
     state.lastError ||
@@ -188,17 +197,39 @@ export function App() {
         listening={listening}
         busy={controlsBusy}
         busyLabel={busyLabel}
+        liveCaptionMode={liveCaptionMode}
         onDeviceChange={setDeviceId}
         onSourceChange={(sourceLanguage) => setSettings((prev) => ({ ...prev, sourceLanguage }))}
         onTargetChange={(targetLanguage) => setSettings((prev) => ({ ...prev, targetLanguage }))}
+        onToggleLiveCaptionMode={() => setLiveCaptionMode((prev) => !prev)}
         onToggleListening={() => void handleToggleListening()}
         onOpenSettings={() => setSettingsOpen(true)}
         onClear={clear}
       />
 
       <div className="grid">
-        <LivePanel title="Live Transcription" lines={transcriptLines} partial={state.partialText} />
-        <LivePanel title="Live Translation" lines={translationLines} partial={state.partialTranslationText} />
+        <LivePanel
+          title="Live Transcription"
+          lines={transcriptLines}
+          partial={state.partialText}
+          partialLoadingLabel="Transcribing..."
+          captionMode={liveCaptionMode}
+          currentFinalText={currentTranscriptFinal}
+          retainedFinalText={retainedTranscriptFinal.text}
+          retainedFinalFading={retainedTranscriptFinal.fading}
+        />
+        <LivePanel
+          title="Live Translation"
+          lines={translationLines}
+          partial={state.partialTranslationText}
+          loadingRows={pendingTranslationRows}
+          loadingLabel="Translating..."
+          partialLoadingLabel="Streaming translation..."
+          captionMode={liveCaptionMode}
+          currentFinalText={currentTranslationFinal}
+          retainedFinalText={retainedTranslationFinal.text}
+          retainedFinalFading={retainedTranslationFinal.fading}
+        />
       </div>
 
       {isBooting ? (
@@ -225,6 +256,73 @@ export function App() {
       />
     </main>
   );
+}
+
+function useRetainedCaptionLine(
+  currentFinal: string,
+  enabled: boolean,
+  holdMs = 3000,
+  fadeMs = 700
+): { text: string; fading: boolean } {
+  const [retained, setRetained] = useState<{ text: string; fading: boolean }>({ text: "", fading: false });
+  const lastSeenFinalRef = useRef("");
+  const holdUntilRef = useRef(0);
+  const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const clearTimers = () => {
+      if (fadeTimerRef.current) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+      }
+      if (clearTimerRef.current) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+    };
+
+    if (!enabled) {
+      clearTimers();
+      lastSeenFinalRef.current = "";
+      holdUntilRef.current = 0;
+      setRetained({ text: "", fading: false });
+      return;
+    }
+
+    const next = currentFinal.trim();
+    if (!next || next === lastSeenFinalRef.current) {
+      return;
+    }
+    const previous = lastSeenFinalRef.current.trim();
+    lastSeenFinalRef.current = next;
+    if (!previous || previous === next) {
+      return;
+    }
+
+    const now = Date.now();
+    if (now < holdUntilRef.current) {
+      return;
+    }
+
+    clearTimers();
+    holdUntilRef.current = now + holdMs + fadeMs;
+    setRetained({ text: previous, fading: false });
+
+    fadeTimerRef.current = setTimeout(() => {
+      setRetained((prev) => (prev.text === previous ? { ...prev, fading: true } : prev));
+    }, holdMs);
+    clearTimerRef.current = setTimeout(() => {
+      setRetained((prev) => (prev.text === previous ? { text: "", fading: false } : prev));
+      holdUntilRef.current = 0;
+    }, holdMs + fadeMs);
+
+    return () => {
+      clearTimers();
+    };
+  }, [currentFinal, enabled, holdMs, fadeMs]);
+
+  return retained;
 }
 
 function loadPersistedSettings(): AppSettings {

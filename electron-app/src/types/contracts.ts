@@ -41,6 +41,7 @@ export interface CaptureState {
   transcriptLines: string[];
   translationLines: string[];
   sentenceRowMap: Record<string, number>;
+  pendingTranslationSentenceIds: Record<string, boolean>;
   transcriptionModelStatus?: "not_downloaded" | "downloading" | "ready";
   translationModelStatus?: "not_downloaded" | "downloading" | "ready";
   runtimeDevice?: string;

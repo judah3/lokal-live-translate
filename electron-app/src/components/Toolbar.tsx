@@ -9,9 +9,11 @@ interface ToolbarProps {
   listening: boolean;
   busy?: boolean;
   busyLabel?: string;
+  liveCaptionMode: boolean;
   onDeviceChange: (deviceId: string) => void;
   onSourceChange: (lang: string) => void;
   onTargetChange: (lang: string) => void;
+  onToggleLiveCaptionMode: () => void;
   onToggleListening: () => void;
   onOpenSettings: () => void;
   onClear: () => void;
@@ -80,6 +82,15 @@ export function Toolbar(props: ToolbarProps) {
       <button className="btn clear" onClick={props.onClear} disabled={busy}>
         Clear
       </button>
+      <button className={`btn ${props.liveCaptionMode ? "caption-on" : "caption-off"}`} onClick={props.onToggleLiveCaptionMode} disabled={busy}>
+        {props.liveCaptionMode ? "Live Caption: ON" : "Live Caption: OFF"}
+      </button>
+      {props.liveCaptionMode ? (
+        <div className="caption-flags">
+          <span className="caption-flag">Word-by-word</span>
+          <span className="caption-flag">No history</span>
+        </div>
+      ) : null}
     </div>
   );
 }
