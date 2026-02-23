@@ -92,6 +92,8 @@ class TranscriptionEngine:
                     "start": float(segment.start),
                     "end": float(segment.end),
                     "text": text,
+                    "avg_logprob": float(getattr(segment, "avg_logprob", -1.5)),
+                    "no_speech_prob": float(getattr(segment, "no_speech_prob", 1.0)),
                 }
             )
         full_text = " ".join(item["text"] for item in items).strip()
