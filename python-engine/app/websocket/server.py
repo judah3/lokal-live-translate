@@ -21,21 +21,21 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 MAX_RING_SECONDS = 8
-INFER_WINDOW_SECONDS = 4.5
-MIN_INFER_SECONDS = 0.25
-INFER_INTERVAL_SECONDS = 0.3
+INFER_WINDOW_SECONDS = 3.2
+MIN_INFER_SECONDS = 0.18
+INFER_INTERVAL_SECONDS = 0.12
 AUDIO_ACTIVE_ON_RMS_THRESHOLD = 0.0009
 AUDIO_ACTIVE_OFF_RMS_THRESHOLD = 0.00045
 RMS_EMA_ALPHA = 0.2
-IDLE_TIMEOUT_SECONDS = 2.6
-PARTIAL_TRANSLATION_INTERVAL_SECONDS = 0.75
-MAX_QUEUE_CHUNKS = 220
-MAX_PENDING_CHUNKS_PER_PASS = 120
-STATUS_EMIT_INTERVAL_SECONDS = 0.15
+IDLE_TIMEOUT_SECONDS = 1.4
+PARTIAL_TRANSLATION_INTERVAL_SECONDS = 0.35
+MAX_QUEUE_CHUNKS = 64
+MAX_PENDING_CHUNKS_PER_PASS = 48
+STATUS_EMIT_INTERVAL_SECONDS = 0.08
 FORCED_FINALIZE_INTERVAL_SECONDS = 5.5
 FORCED_FINALIZE_MIN_WORDS = 18
 MAX_PARTIAL_TRANSLATION_CHARS = 320
-PARTIAL_STALL_FINALIZE_SECONDS = 3.4
+PARTIAL_STALL_FINALIZE_SECONDS = 1.6
 WS_PING_INTERVAL_SECONDS = 20
 WS_PING_TIMEOUT_SECONDS = 90
 
@@ -210,6 +210,8 @@ class EngineServer:
                 "compute_mode": payload.get("computeMode", "cuda"),
                 "enable_nlp": bool(payload.get("enableNlp", True)),
                 "enable_raw_whisper": bool(payload.get("enableRawWhisper", False)),
+                "enable_vad": bool(payload.get("enableVad", True)),
+                "translation_only_mode": bool(payload.get("translationOnlyMode", False)),
             }
             config = await self._config_store.update(normalized)
             await self._emit_model_status(
@@ -384,7 +386,7 @@ class EngineServer:
         if stable_partial != self._latest_stable_partial:
             self._latest_stable_partial = stable_partial
             self._last_partial_change_ts = time.perf_counter()
-            if config.enable_raw_whisper and stable_partial:
+            if config.enable_raw_whisper and stable_partial and not config.translation_only_mode:
                 await self._broadcast(
                     {
                         "type": "transcription_raw",
@@ -395,16 +397,17 @@ class EngineServer:
                         },
                     }
                 )
-            await self._broadcast(
-                {
-                    "type": "transcription_partial",
-                    "payload": {
-                        "text": stable_partial,
-                        "latencyMs": latency_ms,
-                        "timestamps": self._latest_segment_timestamps,
-                    },
-                }
-            )
+            if not config.translation_only_mode:
+                await self._broadcast(
+                    {
+                        "type": "transcription_partial",
+                        "payload": {
+                            "text": stable_partial,
+                            "latencyMs": latency_ms,
+                            "timestamps": self._latest_segment_timestamps,
+                        },
+                    }
+                )
             await self._enqueue_partial_translation(stable_partial, config, latency_ms)
 
         if self._should_force_finalize(stable_partial):
@@ -417,16 +420,17 @@ class EngineServer:
             if next_partial != self._latest_stable_partial:
                 self._latest_stable_partial = next_partial
                 self._last_partial_change_ts = time.perf_counter()
-                await self._broadcast(
-                    {
-                        "type": "transcription_partial",
-                        "payload": {
-                            "text": next_partial,
-                            "latencyMs": latency_ms,
-                            "timestamps": self._latest_segment_timestamps,
-                        },
-                    }
-                )
+                if not config.translation_only_mode:
+                    await self._broadcast(
+                        {
+                            "type": "transcription_partial",
+                            "payload": {
+                                "text": next_partial,
+                                "latencyMs": latency_ms,
+                                "timestamps": self._latest_segment_timestamps,
+                            },
+                        }
+                    )
                 await self._enqueue_partial_translation(next_partial, config, latency_ms)
 
         finalized = self._stabilizer.consume_pending_finalized()
@@ -479,12 +483,13 @@ class EngineServer:
 
         next_partial = str(final_result.get("partial", "")).strip()
         self._latest_stable_partial = next_partial
-        await self._broadcast(
-            {
-                "type": "transcription_partial",
-                "payload": {"text": next_partial, "latencyMs": latency_ms},
-            }
-        )
+        if not config.translation_only_mode:
+            await self._broadcast(
+                {
+                    "type": "transcription_partial",
+                    "payload": {"text": next_partial, "latencyMs": latency_ms},
+                }
+            )
         await self._broadcast(
             {
                 "type": "translation_partial",
@@ -507,18 +512,19 @@ class EngineServer:
                 else config.source_language
             )
 
-            await self._broadcast(
-                {
-                    "type": "transcription_final",
-                    "payload": {
-                        "sentenceId": sentence_id,
-                        "text": final_sentence,
-                        "language": detected,
-                        "latencyMs": latency_ms,
-                        "timestamps": self._latest_segment_timestamps,
-                    },
-                }
-            )
+            if not config.translation_only_mode:
+                await self._broadcast(
+                    {
+                        "type": "transcription_final",
+                        "payload": {
+                            "sentenceId": sentence_id,
+                            "text": final_sentence,
+                            "language": detected,
+                            "latencyMs": latency_ms,
+                            "timestamps": self._latest_segment_timestamps,
+                        },
+                    }
+                )
             if self._final_translation_queue.full():
                 _ = self._final_translation_queue.get_nowait()
             await self._final_translation_queue.put((sentence_id, final_sentence, config, latency_ms))

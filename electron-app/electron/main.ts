@@ -48,7 +48,7 @@ function createWindow() {
     height: 980,
     icon: resolveAppIconPath(),
     autoHideMenuBar: true,
-    backgroundColor: "#0b1224",
+    backgroundColor: "#e2e1eb",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

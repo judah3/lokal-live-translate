@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef } from "react";
 
-const MAX_RENDERED_LINES = 100;
+const MAX_RENDERED_LINES = 14;
 
 interface PanelProps {
   title: string;
@@ -10,6 +10,7 @@ interface PanelProps {
   loadingLabel?: string;
   partialLoadingLabel?: string;
   captionMode?: boolean;
+  speechActive?: boolean;
   currentFinalText?: string;
   retainedFinalText?: string;
   retainedFinalFading?: boolean;
@@ -23,6 +24,7 @@ export function LivePanel({
   loadingLabel = "Loading...",
   partialLoadingLabel = "Transcribing...",
   captionMode = false,
+  speechActive = false,
   currentFinalText = "",
   retainedFinalText = "",
   retainedFinalFading = false
@@ -49,6 +51,12 @@ export function LivePanel({
     <section className="panel">
       <header className="panel-header">{title}</header>
       <div className="panel-body" ref={bodyRef}>
+        {speechActive ? (
+          <div className="speech-active-indicator">
+            <span className="speech-active-dot" />
+            Speech detected
+          </div>
+        ) : null}
         {captionMode ? (
           <div className="caption-live">
             {retainedFinalText ? (
@@ -66,9 +74,6 @@ export function LivePanel({
           </div>
         ) : (
           <>
-        {hiddenCount > 0 ? (
-          <p className="panel-meta">Showing latest {visibleLines.length} lines ({hiddenCount} older hidden)</p>
-        ) : null}
         {visibleLines.length > 0 ? (
           <div className="panel-text">
             {visibleLines.map((line, idx) => {

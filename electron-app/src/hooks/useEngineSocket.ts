@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, CaptureState, EngineEvent } from "../types/contracts";
 
-const STREAM_FLUSH_MS = 200;
+const STREAM_FLUSH_MS = 50;
 const RECONNECT_BASE_MS = 900;
 const RECONNECT_MAX_MS = 8000;
-const MAX_CONVERSATION_LINES = 100;
+const MAX_CONVERSATION_LINES = 14;
 const CAPTION_MODE_MAX_LINES = 1;
 const URGENT_EVENTS = new Set<EngineEvent["type"]>([
   "status",
   "model_status",
+  "transcription_partial",
+  "translation_partial",
   "transcription_final",
   "translation_final",
   "error"
@@ -28,7 +30,7 @@ const initialState: CaptureState = {
   pendingTranslationSentenceIds: {}
 };
 
-export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMode?: boolean }) {
+export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMode?: boolean; translationOnlyMode?: boolean }) {
   const [state, setState] = useState<CaptureState>(initialState);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -38,12 +40,15 @@ export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMo
   const pendingEventsRef = useRef<EngineEvent[]>([]);
   const closedRef = useRef(false);
   const liveCaptionMode = Boolean(options?.liveCaptionMode);
+  const translationOnlyMode = Boolean(options?.translationOnlyMode);
   const liveCaptionModeRef = useRef(liveCaptionMode);
+  const translationOnlyModeRef = useRef(translationOnlyMode);
 
   useEffect(() => {
     liveCaptionModeRef.current = liveCaptionMode;
+    translationOnlyModeRef.current = translationOnlyMode;
     setState((prev) => trimConversationLines(prev, liveCaptionMode ? CAPTION_MODE_MAX_LINES : MAX_CONVERSATION_LINES));
-  }, [liveCaptionMode]);
+  }, [liveCaptionMode, translationOnlyMode]);
 
   useEffect(() => {
     closedRef.current = false;
@@ -54,7 +59,12 @@ export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMo
       }
       const events = pendingEventsRef.current;
       pendingEventsRef.current = [];
-      setState((prev) => events.reduce((acc, msg) => reduceState(acc, msg, liveCaptionModeRef.current), prev));
+      setState((prev) =>
+        events.reduce(
+          (acc, msg) => reduceState(acc, msg, liveCaptionModeRef.current, translationOnlyModeRef.current),
+          prev
+        )
+      );
     };
 
     const scheduleFlush = (delayMs: number) => {
@@ -91,7 +101,12 @@ export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMo
       ws.onopen = () => {
         reconnectAttemptRef.current = 0;
         setState((prev) => ({ ...prev, lastError: undefined }));
-        ws.send(JSON.stringify({ type: "update_config", payload: settings }));
+        ws.send(
+          JSON.stringify({
+            type: "update_config",
+            payload: { ...settings, translationOnlyMode: translationOnlyModeRef.current }
+          })
+        );
       };
 
       ws.onmessage = (event) => {
@@ -136,9 +151,14 @@ export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMo
 
   useEffect(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "update_config", payload: settings }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: "update_config",
+          payload: { ...settings, translationOnlyMode: translationOnlyModeRef.current }
+        })
+      );
     }
-  }, [settings]);
+  }, [settings, translationOnlyMode]);
 
   const api = useMemo(
     () => ({
@@ -161,7 +181,7 @@ export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMo
   return { state, ...api };
 }
 
-function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: boolean): CaptureState {
+function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: boolean, translationOnlyMode: boolean): CaptureState {
   const maxLines = liveCaptionMode ? CAPTION_MODE_MAX_LINES : MAX_CONVERSATION_LINES;
   switch (msg.type) {
     case "status":
@@ -197,12 +217,24 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
       return trimConversationLines(nextState, maxLines);
       }
     case "transcription_partial":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       return {
         ...prev,
         partialText: String(msg.payload.text ?? ""),
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       };
     case "transcription_raw":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       {
       const text = String(msg.payload.text ?? "").trim();
       if (!text) {
@@ -237,6 +269,13 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       };
     case "transcription_final":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          partialText: "",
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       {
       const sentenceId = String(msg.payload.sentenceId ?? "");
       const rowIndex = liveCaptionMode ? 0 : resolveRowIndex(prev, sentenceId);
@@ -272,9 +311,11 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
       const translationLines = liveCaptionMode
         ? [String(msg.payload.text ?? "")]
         : upsertLine(prev.translationLines, rowIndex, String(msg.payload.text ?? ""));
-      const transcriptLines = liveCaptionMode
-        ? [prev.transcriptLines[0] ?? ""]
-        : ensureLineLength(prev.transcriptLines, translationLines.length);
+      const transcriptLines = translationOnlyMode
+        ? []
+        : liveCaptionMode
+          ? [prev.transcriptLines[0] ?? ""]
+          : ensureLineLength(prev.transcriptLines, translationLines.length);
       const sentenceRowMap = sentenceId
         ? liveCaptionMode
           ? { [sentenceId]: 0 }

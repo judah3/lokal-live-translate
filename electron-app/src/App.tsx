@@ -15,8 +15,16 @@ const defaultSettings: AppSettings = {
   computeMode: "cuda",
   transcriptionPreset: "custom",
   enableNlp: true,
-  enableRawWhisper: false
+  enableRawWhisper: false,
+  enableVad: true
 };
+
+const NLLB_DEFAULT_MODEL = "facebook/nllb-200-distilled-600M";
+const OPUS_DIRECT_MODELS = new Set([
+  "Helsinki-NLP/opus-mt-en-es",
+  "Helsinki-NLP/opus-mt-es-en",
+  "Helsinki-NLP/opus-mt-ja-en"
+]);
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadPersistedSettings());
@@ -29,10 +37,12 @@ export function App() {
   const [loadingInfo, setLoadingInfo] = useState("Preparing runtime...");
   const [isTogglingCapture, setIsTogglingCapture] = useState(false);
   const [uiActiveAudio, setUiActiveAudio] = useState(false);
-  const [liveCaptionMode, setLiveCaptionMode] = useState(true);
+  const [liveCaptionMode, setLiveCaptionMode] = useState(false);
+  const [showFull, setShowFull] = useState(false);
   const idleHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const translationOnlyMode = !showFull;
 
-  const { state, clear } = useEngineSocket(settings, { liveCaptionMode });
+  const { state, clear } = useEngineSocket(settings, { liveCaptionMode, translationOnlyMode });
 
   useEffect(() => {
     persistSettings(settings);
@@ -189,48 +199,85 @@ export function App() {
 
   return (
     <main className="app-shell">
-      <Toolbar
-        devices={devices}
-        selectedDevice={deviceId}
-        sourceLanguage={settings.sourceLanguage}
-        targetLanguage={settings.targetLanguage}
-        listening={listening}
-        busy={controlsBusy}
-        busyLabel={busyLabel}
-        liveCaptionMode={liveCaptionMode}
-        onDeviceChange={setDeviceId}
-        onSourceChange={(sourceLanguage) => setSettings((prev) => ({ ...prev, sourceLanguage }))}
-        onTargetChange={(targetLanguage) => setSettings((prev) => ({ ...prev, targetLanguage }))}
-        onToggleLiveCaptionMode={() => setLiveCaptionMode((prev) => !prev)}
-        onToggleListening={() => void handleToggleListening()}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onClear={clear}
-      />
+      <header className="compact-header">
+        <button
+          className={`btn ${listening ? "stop" : "start"}`}
+          onClick={() => void handleToggleListening()}
+          disabled={controlsBusy}
+        >
+          {busyLabel ?? (listening ? "Stop Listening" : "Start Listening")}
+        </button>
+        <button className="btn settings" onClick={() => setShowFull((prev) => !prev)} disabled={isBooting}>
+          {showFull ? "Hide Full" : "Show Full"}
+        </button>
+      </header>
 
-      <div className="grid">
-        <LivePanel
-          title="Live Transcription"
-          lines={transcriptLines}
-          partial={state.partialText}
-          partialLoadingLabel="Transcribing..."
-          captionMode={liveCaptionMode}
-          currentFinalText={currentTranscriptFinal}
-          retainedFinalText={retainedTranscriptFinal.text}
-          retainedFinalFading={retainedTranscriptFinal.fading}
-        />
-        <LivePanel
-          title="Live Translation"
-          lines={translationLines}
-          partial={state.partialTranslationText}
-          loadingRows={pendingTranslationRows}
-          loadingLabel="Translating..."
-          partialLoadingLabel="Streaming translation..."
-          captionMode={liveCaptionMode}
-          currentFinalText={currentTranslationFinal}
-          retainedFinalText={retainedTranslationFinal.text}
-          retainedFinalFading={retainedTranslationFinal.fading}
-        />
-      </div>
+      {showFull ? (
+        <>
+          <Toolbar
+            devices={devices}
+            selectedDevice={deviceId}
+            sourceLanguage={settings.sourceLanguage}
+            targetLanguage={settings.targetLanguage}
+            listening={listening}
+            busy={controlsBusy}
+            busyLabel={busyLabel}
+            liveCaptionMode={liveCaptionMode}
+            onDeviceChange={setDeviceId}
+            onSourceChange={(sourceLanguage) =>
+              setSettings((prev) =>
+                normalizeTranslationModelForPair({ ...prev, sourceLanguage, targetLanguage: prev.targetLanguage })
+              )
+            }
+            onTargetChange={(targetLanguage) =>
+              setSettings((prev) =>
+                normalizeTranslationModelForPair({ ...prev, sourceLanguage: prev.sourceLanguage, targetLanguage })
+              )
+            }
+            onToggleLiveCaptionMode={() => setLiveCaptionMode((prev) => !prev)}
+            onToggleListening={() => void handleToggleListening()}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onClear={clear}
+          />
+          <div className="grid">
+            <LivePanel
+              title="Live Transcription"
+              lines={transcriptLines}
+              partial={state.partialText}
+              partialLoadingLabel="Transcribing..."
+              captionMode={liveCaptionMode}
+              speechActive={activeAudio}
+              currentFinalText={currentTranscriptFinal}
+              retainedFinalText={retainedTranscriptFinal.text}
+              retainedFinalFading={retainedTranscriptFinal.fading}
+            />
+            <LivePanel
+              title="Live Translation"
+              lines={translationLines}
+              partial={state.partialTranslationText}
+              loadingRows={pendingTranslationRows}
+              loadingLabel="Translating..."
+              partialLoadingLabel="Streaming translation..."
+              captionMode={liveCaptionMode}
+              speechActive={activeAudio}
+              currentFinalText={currentTranslationFinal}
+              retainedFinalText={retainedTranslationFinal.text}
+              retainedFinalFading={retainedTranslationFinal.fading}
+            />
+          </div>
+        </>
+      ) : (
+        <div className="grid compact-grid">
+          <LivePanel
+            title="Live Translation"
+            lines={translationLines}
+            partial={state.partialTranslationText}
+            partialLoadingLabel="Streaming translation..."
+            speechActive={activeAudio}
+            currentFinalText={currentTranslationFinal}
+          />
+        </div>
+      )}
 
       {isBooting ? (
         <section className="startup-info">
@@ -246,14 +293,16 @@ export function App() {
         <span className={hasError ? "status-detail error" : "status-detail"}>{statusDetail}</span>
       </footer>
 
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        transcriptionModelStatus={state.transcriptionModelStatus}
-        translationModelStatus={state.translationModelStatus}
-        onChange={setSettings}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {showFull ? (
+        <SettingsModal
+          open={settingsOpen}
+          settings={settings}
+          transcriptionModelStatus={state.transcriptionModelStatus}
+          translationModelStatus={state.translationModelStatus}
+          onChange={setSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
     </main>
   );
 }
@@ -352,7 +401,8 @@ function loadPersistedSettings(): AppSettings {
       transcriptionPreset,
       enableNlp: typeof parsed.enableNlp === "boolean" ? parsed.enableNlp : defaultSettings.enableNlp,
       enableRawWhisper:
-        typeof parsed.enableRawWhisper === "boolean" ? parsed.enableRawWhisper : defaultSettings.enableRawWhisper
+        typeof parsed.enableRawWhisper === "boolean" ? parsed.enableRawWhisper : defaultSettings.enableRawWhisper,
+      enableVad: typeof parsed.enableVad === "boolean" ? parsed.enableVad : defaultSettings.enableVad
     };
   } catch {
     return defaultSettings;
@@ -393,4 +443,17 @@ function toDisplayErrorMessage(error: unknown): string {
     formattedAttempts,
     recoveryHint
   ].join("\n");
+}
+
+function normalizeTranslationModelForPair(settings: AppSettings): AppSettings {
+  if (!OPUS_DIRECT_MODELS.has(settings.translationModel)) {
+    return settings;
+  }
+
+  const pair = `${settings.sourceLanguage}-${settings.targetLanguage}`;
+  if (pair === "en-es" || pair === "es-en" || pair === "ja-en") {
+    return settings;
+  }
+
+  return { ...settings, translationModel: NLLB_DEFAULT_MODEL };
 }

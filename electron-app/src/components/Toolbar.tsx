@@ -19,7 +19,18 @@ interface ToolbarProps {
   onClear: () => void;
 }
 
-const languages = ["en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh"];
+const languages = [
+  { value: "en", label: "en" },
+  { value: "es", label: "es" },
+  { value: "fr", label: "fr" },
+  { value: "de", label: "de" },
+  { value: "it", label: "it" },
+  { value: "pt", label: "pt" },
+  { value: "ja", label: "ja" },
+  { value: "ko", label: "ko" },
+  { value: "zh", label: "zh" },
+  { value: "tl", label: "tl (Tagalog/Filipino)" }
+];
 
 export function Toolbar(props: ToolbarProps) {
   const busy = Boolean(props.busy);
@@ -49,8 +60,8 @@ export function Toolbar(props: ToolbarProps) {
           disabled={busy}
         >
           {languages.map((lang) => (
-            <option key={lang} value={lang}>
-              {lang}
+            <option key={lang.value} value={lang.value}>
+              {lang.label}
             </option>
           ))}
         </select>
@@ -63,8 +74,8 @@ export function Toolbar(props: ToolbarProps) {
           disabled={busy}
         >
           {languages.map((lang) => (
-            <option key={lang} value={lang}>
-              {lang}
+            <option key={lang.value} value={lang.value}>
+              {lang.label}
             </option>
           ))}
         </select>

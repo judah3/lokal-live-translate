@@ -14,6 +14,8 @@ class RuntimeConfig:
     compute_mode: str = "cuda"
     enable_nlp: bool = True
     enable_raw_whisper: bool = False
+    enable_vad: bool = True
+    translation_only_mode: bool = False
 
 
 class ConfigStore:

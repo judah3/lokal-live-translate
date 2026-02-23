@@ -27,6 +27,8 @@ NLLB_CODES = {
     "ja": "jpn_Jpan",
     "ko": "kor_Hang",
     "zh": "zho_Hans",
+    "tl": "tgl_Latn",
+    "fil": "tgl_Latn",
 }
 
 

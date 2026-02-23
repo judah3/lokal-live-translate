@@ -10,6 +10,7 @@ export interface AppSettings {
   transcriptionPreset: TranscriptionPreset;
   enableNlp: boolean;
   enableRawWhisper: boolean;
+  enableVad: boolean;
 }
 
 export interface AudioDevice {

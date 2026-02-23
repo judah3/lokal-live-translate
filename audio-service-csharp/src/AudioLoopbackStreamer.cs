@@ -9,8 +9,8 @@ public sealed class AudioLoopbackStreamer : IAsyncDisposable
 {
     private const int TargetSampleRate = 16000;
     private const int TargetChannels = 1;
-    private const int NormalChunkMillis = 80;
-    private const int FastChunkMillis = 40;
+    private const int NormalChunkMillis = 60;
+    private const int FastChunkMillis = 25;
     private const int NormalSamplesPerChunk = TargetSampleRate * NormalChunkMillis / 1000;
     private const int FastSamplesPerChunk = TargetSampleRate * FastChunkMillis / 1000;
     private const float HighSpeechRmsThreshold = 0.0035f;
@@ -68,7 +68,7 @@ public sealed class AudioLoopbackStreamer : IAsyncDisposable
             _bufferedProvider = new BufferedWaveProvider(_capture.WaveFormat)
             {
                 DiscardOnBufferOverflow = true,
-                BufferDuration = TimeSpan.FromSeconds(4)
+                BufferDuration = TimeSpan.FromSeconds(2)
             };
 
             var inputSampleProvider = _bufferedProvider.ToSampleProvider();
