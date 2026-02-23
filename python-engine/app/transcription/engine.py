@@ -77,7 +77,7 @@ class TranscriptionEngine:
             language=None if config.source_language == "auto" else config.source_language,
             beam_size=1,
             best_of=1,
-            vad_filter=False,
+            vad_filter=config.enable_vad,
             temperature=0,
             condition_on_previous_text=False,
             word_timestamps=False,

@@ -10,6 +10,7 @@ export interface AppSettings {
   transcriptionPreset: TranscriptionPreset;
   enableNlp: boolean;
   enableRawWhisper: boolean;
+  enableVad: boolean;
 }
 
 export interface AudioDevice {
@@ -33,6 +34,7 @@ export interface EngineEvent {
 export interface CaptureState {
   listening: boolean;
   activeAudio?: boolean;
+  rms?: number;
   latencyMs: number;
   partialText: string;
   partialTranslationText: string;
@@ -40,6 +42,7 @@ export interface CaptureState {
   transcriptLines: string[];
   translationLines: string[];
   sentenceRowMap: Record<string, number>;
+  pendingTranslationSentenceIds: Record<string, boolean>;
   transcriptionModelStatus?: "not_downloaded" | "downloading" | "ready";
   translationModelStatus?: "not_downloaded" | "downloading" | "ready";
   runtimeDevice?: string;

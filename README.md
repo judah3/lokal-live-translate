@@ -49,7 +49,7 @@ live_translate/
 
 - Windows 10/11
 - Node.js 20+
-- Python 3.10+
+- Python 3.10-3.12
 - .NET SDK 8.0+
 - Visual C++ Redistributable (recommended)
 - NVIDIA GPU + CUDA drivers (optional but recommended for performance)
@@ -69,7 +69,7 @@ From repo root:
 
 Build a packaged installer that bundles:
 - Electron app
-- Python runtime venv + engine package
+- Bundled portable Python runtime + engine package (no system Python required on target machine)
 - Self-contained C# audio service
 
 ```powershell
@@ -88,6 +88,8 @@ If you want a dedicated distribution folder at repo root, move it to:
 ```text
 installer/
 ```
+
+If startup fails with bundled runtime errors after install, run the setup `.exe` again and choose repair/reinstall.
 
 ## Runtime Notes
 

@@ -21,10 +21,25 @@ export class AudioServiceProcess {
   private child: ChildProcessWithoutNullStreams | null = null;
   private pending = new Map<string, PendingRequest>();
   private statusListeners: Array<(status: { listening: boolean; error?: string }) => void> = [];
+  private startPromise: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
 
   constructor(private readonly options: AudioServiceOptions) {}
 
   async start(): Promise<void> {
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
+    this.startPromise = this.startInternal().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async startInternal(): Promise<void> {
     if (this.child) {
       return;
     }
@@ -56,16 +71,51 @@ export class AudioServiceProcess {
       this.emitStatus({ listening: false, error: "Audio service stopped" });
     });
 
-    await this.send("ping", {});
+    try {
+      await this.send("ping", {});
+    } catch (error) {
+      try {
+        this.child.kill();
+      } catch {
+        // Best effort cleanup.
+      }
+      this.child = null;
+      throw error;
+    }
   }
 
   async stop(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+    this.stopPromise = this.stopInternal().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
+  }
+
+  private async stopInternal(): Promise<void> {
+    if (this.startPromise) {
+      try {
+        await this.startPromise;
+      } catch {
+        // Continue shutdown even if startup failed.
+      }
+    }
     if (!this.child) {
       return;
     }
 
-    await this.send("shutdown", {});
-    this.child.kill();
+    try {
+      await this.send("shutdown", {});
+    } catch {
+      // If service isn't responsive, force kill below.
+    }
+    try {
+      this.child.kill();
+    } catch {
+      // Best effort cleanup.
+    }
     this.child = null;
   }
 

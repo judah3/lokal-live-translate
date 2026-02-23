@@ -31,6 +31,13 @@ IDLE_TIMEOUT_SECONDS = 2.6
 PARTIAL_TRANSLATION_INTERVAL_SECONDS = 0.75
 MAX_QUEUE_CHUNKS = 220
 MAX_PENDING_CHUNKS_PER_PASS = 120
+STATUS_EMIT_INTERVAL_SECONDS = 0.15
+FORCED_FINALIZE_INTERVAL_SECONDS = 5.5
+FORCED_FINALIZE_MIN_WORDS = 18
+MAX_PARTIAL_TRANSLATION_CHARS = 320
+PARTIAL_STALL_FINALIZE_SECONDS = 3.4
+WS_PING_INTERVAL_SECONDS = 20
+WS_PING_TIMEOUT_SECONDS = 90
 
 
 class EngineServer:
@@ -55,8 +62,10 @@ class EngineServer:
         self._last_runtime_signature = ""
         self._audio_active = False
         self._rms_ema = 0.0
+        self._last_status_emit_ts = 0.0
         self._last_partial_translation_ts = 0.0
         self._last_forced_finalize_ts = 0.0
+        self._last_partial_change_ts = 0.0
         self._latest_segment_timestamps: list[dict[str, object]] = []
         self._final_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=200)
         self._partial_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=1)
@@ -71,7 +80,13 @@ class EngineServer:
         idle_task = asyncio.create_task(self._idle_monitor(), name="idle-monitor")
         partial_translation_task = asyncio.create_task(self._partial_translation_worker(), name="partial-translation-worker")
         final_translation_task = asyncio.create_task(self._final_translation_worker(), name="final-translation-worker")
-        async with serve(self._route_handler, self._host, self._port, ping_interval=20, ping_timeout=30):
+        async with serve(
+            self._route_handler,
+            self._host,
+            self._port,
+            ping_interval=WS_PING_INTERVAL_SECONDS,
+            ping_timeout=WS_PING_TIMEOUT_SECONDS,
+        ):
             logger.info("Engine server listening at ws://%s:%s", self._host, self._port)
             await asyncio.Future()
 
@@ -96,7 +111,7 @@ class EngineServer:
 
     async def _handle_audio_socket(self, websocket: WebSocketServerProtocol) -> None:
         self._audio_clients.add(websocket)
-        await self._broadcast({"type": "status", "payload": {"listening": True, "activeAudio": False, "latencyMs": 0}})
+        await self._broadcast({"type": "status", "payload": {"listening": True, "activeAudio": False, "latencyMs": 0, "rms": self._rms_ema}})
 
         try:
             async for message in websocket:
@@ -123,9 +138,17 @@ class EngineServer:
                         await self._broadcast(
                             {
                                 "type": "status",
-                                "payload": {"listening": True, "activeAudio": True, "latencyMs": 0},
+                                "payload": {"listening": True, "activeAudio": True, "latencyMs": 0, "rms": self._rms_ema},
                             }
                         )
+                if (self._last_audio_ts - self._last_status_emit_ts) >= STATUS_EMIT_INTERVAL_SECONDS:
+                    self._last_status_emit_ts = self._last_audio_ts
+                    await self._broadcast(
+                        {
+                            "type": "status",
+                            "payload": {"listening": True, "activeAudio": self._audio_active, "latencyMs": 0, "rms": self._rms_ema},
+                        }
+                    )
 
                 try:
                     self._audio_queue.put_nowait(chunk.copy())
@@ -138,8 +161,10 @@ class EngineServer:
             self._audio_clients.discard(websocket)
             self._audio_active = False
             self._rms_ema = 0.0
+            self._last_status_emit_ts = 0.0
+            self._last_partial_change_ts = 0.0
             if not self._audio_clients:
-                await self._broadcast({"type": "status", "payload": {"listening": False, "activeAudio": False, "latencyMs": 0}})
+                await self._broadcast({"type": "status", "payload": {"listening": False, "activeAudio": False, "latencyMs": 0, "rms": self._rms_ema}})
 
     async def _handle_ui_socket(self, websocket: WebSocketServerProtocol) -> None:
         self._ui_clients.add(websocket)
@@ -147,7 +172,12 @@ class EngineServer:
             websocket,
             {
                 "type": "status",
-                "payload": {"listening": bool(self._audio_clients), "activeAudio": self._audio_active, "latencyMs": 0},
+                "payload": {
+                    "listening": bool(self._audio_clients),
+                    "activeAudio": self._audio_active,
+                    "latencyMs": 0,
+                    "rms": self._rms_ema,
+                },
             },
         )
 
@@ -204,6 +234,7 @@ class EngineServer:
             self._next_sentence_id = 0
             self._last_partial_translation_ts = 0.0
             self._last_forced_finalize_ts = 0.0
+            self._last_partial_change_ts = 0.0
             self._latest_segment_timestamps = []
             self._partial_translation_seq = 0
             self._recent_finalized.clear()
@@ -293,6 +324,7 @@ class EngineServer:
                     "listening": bool(self._audio_clients),
                     "activeAudio": self._audio_active,
                     "latencyMs": 0,
+                    "rms": self._rms_ema,
                     "device": runtime["device"],
                     "computeType": runtime["computeType"],
                 },
@@ -320,9 +352,20 @@ class EngineServer:
                             "listening": True,
                             "activeAudio": False,
                             "latencyMs": 0,
+                            "rms": self._rms_ema,
                         },
                     }
                 )
+                continue
+
+            if (
+                self._latest_stable_partial.strip()
+                and self._last_partial_change_ts > 0
+                and (now - self._last_partial_change_ts) >= PARTIAL_STALL_FINALIZE_SECONDS
+            ):
+                config = await self._config_store.get()
+                await self._finalize_pending_partial(config)
+                self._last_partial_change_ts = now
 
     async def _process_transcript(self, transcript_result: dict[str, Any], config: RuntimeConfig) -> None:
         raw_text = self._nlp.normalize_text(str(transcript_result.get("text", "")))
@@ -340,6 +383,7 @@ class EngineServer:
 
         if stable_partial != self._latest_stable_partial:
             self._latest_stable_partial = stable_partial
+            self._last_partial_change_ts = time.perf_counter()
             if config.enable_raw_whisper and stable_partial:
                 await self._broadcast(
                     {
@@ -362,6 +406,28 @@ class EngineServer:
                 }
             )
             await self._enqueue_partial_translation(stable_partial, config, latency_ms)
+
+        if self._should_force_finalize(stable_partial):
+            forced = self._stabilizer.process_final(stable_partial, silence=False, vad_end=False)
+            forced_finalized = [str(x) for x in forced.get("finalized", []) if str(x).strip()]
+            if forced_finalized:
+                self._last_forced_finalize_ts = time.perf_counter()
+                await self._emit_finalized_sentences(forced_finalized, config, latency_ms)
+            next_partial = str(forced.get("partial", "")).strip()
+            if next_partial != self._latest_stable_partial:
+                self._latest_stable_partial = next_partial
+                self._last_partial_change_ts = time.perf_counter()
+                await self._broadcast(
+                    {
+                        "type": "transcription_partial",
+                        "payload": {
+                            "text": next_partial,
+                            "latencyMs": latency_ms,
+                            "timestamps": self._latest_segment_timestamps,
+                        },
+                    }
+                )
+                await self._enqueue_partial_translation(next_partial, config, latency_ms)
 
         finalized = self._stabilizer.consume_pending_finalized()
         if finalized:
@@ -484,6 +550,9 @@ class EngineServer:
     async def _enqueue_partial_translation(
         self, cleaned: str, config: RuntimeConfig, latency_ms: int
     ) -> None:
+        clipped = self._clip_partial_for_translation(cleaned)
+        if not clipped:
+            return
         now = time.perf_counter()
         if now - self._last_partial_translation_ts < PARTIAL_TRANSLATION_INTERVAL_SECONDS:
             return
@@ -492,7 +561,28 @@ class EngineServer:
         seq = self._partial_translation_seq
         while not self._partial_translation_queue.empty():
             _ = self._partial_translation_queue.get_nowait()
-        await self._partial_translation_queue.put((seq, cleaned, config, latency_ms))
+        await self._partial_translation_queue.put((seq, clipped, config, latency_ms))
+
+    def _should_force_finalize(self, partial: str) -> bool:
+        if not partial:
+            return False
+        if not self._audio_active:
+            return False
+        words = len(partial.split())
+        if words < FORCED_FINALIZE_MIN_WORDS:
+            return False
+        now = time.perf_counter()
+        return (now - self._last_forced_finalize_ts) >= FORCED_FINALIZE_INTERVAL_SECONDS
+
+    def _clip_partial_for_translation(self, text: str) -> str:
+        value = text.strip()
+        if not value:
+            return ""
+        if len(value) <= MAX_PARTIAL_TRANSLATION_CHARS:
+            return value
+        clipped = value[-MAX_PARTIAL_TRANSLATION_CHARS:]
+        boundary = clipped.find(" ")
+        return clipped[boundary + 1 :].strip() if boundary >= 0 else clipped
 
     async def _partial_translation_worker(self) -> None:
         while True:

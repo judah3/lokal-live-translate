@@ -105,6 +105,17 @@ export function SettingsModal({
         <div className="model-status">
           Raw stream is {settings.enableRawWhisper ? "On (debug stream, less stable)" : "Off (sentence-aligned view)"}
         </div>
+        <label className="toggle-row">
+          <span>Enable VAD</span>
+          <input
+            type="checkbox"
+            checked={settings.enableVad}
+            onChange={(e) => set("enableVad", e.target.checked)}
+          />
+        </label>
+        <div className="model-status">
+          VAD is {settings.enableVad ? "On (better silence trimming)" : "Off (full audio decoding)"}
+        </div>
         <details className="advanced">
           <summary>Advanced</summary>
           <label>

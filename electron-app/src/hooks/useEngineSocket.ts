@@ -1,26 +1,95 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AppSettings, CaptureState, EngineEvent } from "../types/contracts";
 
+const STREAM_FLUSH_MS = 50;
+const RECONNECT_BASE_MS = 900;
+const RECONNECT_MAX_MS = 8000;
+const MAX_CONVERSATION_LINES = 14;
+const CAPTION_MODE_MAX_LINES = 1;
+const URGENT_EVENTS = new Set<EngineEvent["type"]>([
+  "status",
+  "model_status",
+  "transcription_partial",
+  "translation_partial",
+  "transcription_final",
+  "translation_final",
+  "error"
+]);
+
 const initialState: CaptureState = {
   listening: false,
   activeAudio: false,
+  rms: 0,
   latencyMs: 0,
   partialText: "",
   partialTranslationText: "",
   rawTranscriptLines: [],
   transcriptLines: [],
   translationLines: [],
-  sentenceRowMap: {}
+  sentenceRowMap: {},
+  pendingTranslationSentenceIds: {}
 };
 
-export function useEngineSocket(settings: AppSettings) {
+export function useEngineSocket(settings: AppSettings, options?: { liveCaptionMode?: boolean; translationOnlyMode?: boolean }) {
   const [state, setState] = useState<CaptureState>(initialState);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushDueAtRef = useRef<number>(0);
+  const pendingEventsRef = useRef<EngineEvent[]>([]);
   const closedRef = useRef(false);
+  const liveCaptionMode = Boolean(options?.liveCaptionMode);
+  const translationOnlyMode = Boolean(options?.translationOnlyMode);
+  const liveCaptionModeRef = useRef(liveCaptionMode);
+  const translationOnlyModeRef = useRef(translationOnlyMode);
+
+  useEffect(() => {
+    liveCaptionModeRef.current = liveCaptionMode;
+    translationOnlyModeRef.current = translationOnlyMode;
+    setState((prev) => trimConversationLines(prev, liveCaptionMode ? CAPTION_MODE_MAX_LINES : MAX_CONVERSATION_LINES));
+  }, [liveCaptionMode, translationOnlyMode]);
 
   useEffect(() => {
     closedRef.current = false;
+
+    const flushBufferedEvents = () => {
+      if (pendingEventsRef.current.length === 0) {
+        return;
+      }
+      const events = pendingEventsRef.current;
+      pendingEventsRef.current = [];
+      setState((prev) =>
+        events.reduce(
+          (acc, msg) => reduceState(acc, msg, liveCaptionModeRef.current, translationOnlyModeRef.current),
+          prev
+        )
+      );
+    };
+
+    const scheduleFlush = (delayMs: number) => {
+      if (closedRef.current) {
+        return;
+      }
+      const dueAt = Date.now() + delayMs;
+      if (flushTimerRef.current && flushDueAtRef.current <= dueAt) {
+        return;
+      }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+      }
+      flushDueAtRef.current = dueAt;
+      flushTimerRef.current = setTimeout(() => {
+        flushTimerRef.current = null;
+        flushDueAtRef.current = 0;
+        flushBufferedEvents();
+      }, delayMs);
+    };
+
+    const enqueueEvent = (msg: EngineEvent) => {
+      pendingEventsRef.current.push(msg);
+      scheduleFlush(URGENT_EVENTS.has(msg.type) ? 0 : STREAM_FLUSH_MS);
+    };
 
     const connect = () => {
       if (closedRef.current) {
@@ -30,14 +99,20 @@ export function useEngineSocket(settings: AppSettings) {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectAttemptRef.current = 0;
         setState((prev) => ({ ...prev, lastError: undefined }));
-        ws.send(JSON.stringify({ type: "update_config", payload: settings }));
+        ws.send(
+          JSON.stringify({
+            type: "update_config",
+            payload: { ...settings, translationOnlyMode: translationOnlyModeRef.current }
+          })
+        );
       };
 
       ws.onmessage = (event) => {
         try {
           const msg: EngineEvent = JSON.parse(String(event.data));
-          setState((prev) => reduceState(prev, msg));
+          enqueueEvent(msg);
         } catch {
           setState((prev) => ({ ...prev, lastError: "Invalid engine payload" }));
         }
@@ -51,7 +126,11 @@ export function useEngineSocket(settings: AppSettings) {
         if (closedRef.current) {
           return;
         }
-        reconnectTimer.current = setTimeout(connect, 1200);
+        wsRef.current = null;
+        reconnectAttemptRef.current += 1;
+        const delayMs = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * (2 ** (reconnectAttemptRef.current - 1)));
+        setState((prev) => ({ ...prev, lastError: "Engine disconnected. Reconnecting..." }));
+        reconnectTimer.current = setTimeout(connect, delayMs);
       };
     };
 
@@ -61,6 +140,10 @@ export function useEngineSocket(settings: AppSettings) {
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
       }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+      }
+      pendingEventsRef.current = [];
       wsRef.current?.close();
       wsRef.current = null;
     };
@@ -68,13 +151,24 @@ export function useEngineSocket(settings: AppSettings) {
 
   useEffect(() => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "update_config", payload: settings }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: "update_config",
+          payload: { ...settings, translationOnlyMode: translationOnlyModeRef.current }
+        })
+      );
     }
-  }, [settings]);
+  }, [settings, translationOnlyMode]);
 
   const api = useMemo(
     () => ({
       clear: () => {
+        if (flushTimerRef.current) {
+          clearTimeout(flushTimerRef.current);
+          flushTimerRef.current = null;
+          flushDueAtRef.current = 0;
+        }
+        pendingEventsRef.current = [];
         setState(initialState);
         if (wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: "clear" }));
@@ -87,7 +181,8 @@ export function useEngineSocket(settings: AppSettings) {
   return { state, ...api };
 }
 
-function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
+function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: boolean, translationOnlyMode: boolean): CaptureState {
+  const maxLines = liveCaptionMode ? CAPTION_MODE_MAX_LINES : MAX_CONVERSATION_LINES;
   switch (msg.type) {
     case "status":
       {
@@ -95,6 +190,7 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
       const nextActiveAudio = Boolean(msg.payload.activeAudio ?? prev.activeAudio);
       const transitionedToIdle = prev.activeAudio === true && nextActiveAudio === false;
       const shouldInsertPauseGap =
+        !liveCaptionMode &&
         nextListening &&
         transitionedToIdle &&
         (prev.transcriptLines.length > 0 || prev.translationLines.length > 0);
@@ -105,11 +201,11 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
       const translationLines = shouldInsertPauseGap
         ? [...prev.translationLines, ""]
         : prev.translationLines;
-
-      return {
+      const nextState = {
         ...prev,
         listening: nextListening,
         activeAudio: nextActiveAudio,
+        rms: Number(msg.payload.rms ?? prev.rms ?? 0),
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs),
         transcriptLines,
         translationLines,
@@ -118,14 +214,27 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
         runtimeDevice: String(msg.payload.device ?? prev.runtimeDevice ?? ""),
         runtimeComputeType: String(msg.payload.computeType ?? prev.runtimeComputeType ?? "")
       };
+      return trimConversationLines(nextState, maxLines);
       }
     case "transcription_partial":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       return {
         ...prev,
         partialText: String(msg.payload.text ?? ""),
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       };
     case "transcription_raw":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       {
       const text = String(msg.payload.text ?? "").trim();
       if (!text) {
@@ -160,47 +269,103 @@ function reduceState(prev: CaptureState, msg: EngineEvent): CaptureState {
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       };
     case "transcription_final":
+      if (translationOnlyMode) {
+        return {
+          ...prev,
+          partialText: "",
+          latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
+        };
+      }
       {
       const sentenceId = String(msg.payload.sentenceId ?? "");
-      const rowIndex = resolveRowIndex(prev, sentenceId);
+      const rowIndex = liveCaptionMode ? 0 : resolveRowIndex(prev, sentenceId);
       const text = String(msg.payload.text ?? "");
-      const transcriptLines = upsertLine(prev.transcriptLines, rowIndex, text);
-      const translationLines = ensureLineLength(prev.translationLines, transcriptLines.length);
+      const transcriptLines = liveCaptionMode ? [text] : upsertLine(prev.transcriptLines, rowIndex, text);
+      const translationLines = liveCaptionMode
+        ? [prev.translationLines[0] ?? ""]
+        : ensureLineLength(prev.translationLines, transcriptLines.length);
       const sentenceRowMap = sentenceId
-        ? { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
+        ? liveCaptionMode
+          ? { [sentenceId]: 0 }
+          : { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
         : prev.sentenceRowMap;
-      return {
+      return trimConversationLines({
         ...prev,
         transcriptLines,
         translationLines,
         sentenceRowMap,
+        pendingTranslationSentenceIds: sentenceId
+          ? liveCaptionMode
+            ? { [sentenceId]: true }
+            : { ...prev.pendingTranslationSentenceIds, [sentenceId]: true }
+          : prev.pendingTranslationSentenceIds,
         partialText: "",
         partialTranslationText: "",
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
-      };
+      }, maxLines);
       }
     case "translation_final":
       {
       const sentenceId = String(msg.payload.sentenceId ?? "");
-      const rowIndex = resolveRowIndex(prev, sentenceId);
-      const translationLines = upsertLine(prev.translationLines, rowIndex, String(msg.payload.text ?? ""));
-      const transcriptLines = ensureLineLength(prev.transcriptLines, translationLines.length);
+      const rowIndex = liveCaptionMode ? 0 : resolveRowIndex(prev, sentenceId);
+      const translationLines = liveCaptionMode
+        ? [String(msg.payload.text ?? "")]
+        : upsertLine(prev.translationLines, rowIndex, String(msg.payload.text ?? ""));
+      const transcriptLines = translationOnlyMode
+        ? []
+        : liveCaptionMode
+          ? [prev.transcriptLines[0] ?? ""]
+          : ensureLineLength(prev.transcriptLines, translationLines.length);
       const sentenceRowMap = sentenceId
-        ? { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
+        ? liveCaptionMode
+          ? { [sentenceId]: 0 }
+          : { ...prev.sentenceRowMap, [sentenceId]: rowIndex }
         : prev.sentenceRowMap;
-      return {
+      const pendingTranslationSentenceIds = { ...prev.pendingTranslationSentenceIds };
+      if (sentenceId) {
+        delete pendingTranslationSentenceIds[sentenceId];
+      }
+      return trimConversationLines({
         ...prev,
         transcriptLines,
         translationLines,
         sentenceRowMap,
+        pendingTranslationSentenceIds,
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
-      };
+      }, maxLines);
       }
     case "error":
       return { ...prev, lastError: String(msg.payload.message ?? "Unknown error") };
     default:
       return prev;
   }
+}
+
+function trimConversationLines(state: CaptureState, maxLines: number): CaptureState {
+  const total = Math.max(state.transcriptLines.length, state.translationLines.length);
+  if (total <= maxLines) {
+    return state;
+  }
+
+  const cut = total - maxLines;
+  const transcriptLines = state.transcriptLines.slice(cut);
+  const translationLines = state.translationLines.slice(cut);
+  const sentenceRowMap = Object.fromEntries(
+    Object.entries(state.sentenceRowMap)
+      .map(([sentenceId, rowIndex]) => [sentenceId, rowIndex - cut] as const)
+      .filter(([, rowIndex]) => rowIndex >= 0)
+  );
+  const pendingTranslationSentenceIds = Object.fromEntries(
+    Object.entries(state.pendingTranslationSentenceIds).filter(([sentenceId, pending]) => pending && sentenceId in sentenceRowMap)
+  );
+
+  return {
+    ...state,
+    transcriptLines,
+    translationLines,
+    sentenceRowMap,
+    pendingTranslationSentenceIds
+  };
 }
 
 function ensureLineLength(lines: string[], targetLength: number): string[] {

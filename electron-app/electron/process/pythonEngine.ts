@@ -16,10 +16,25 @@ interface PythonLauncher {
 export class PythonEngineProcess {
   private child: ChildProcessWithoutNullStreams | null = null;
   private usingExternalServer = false;
+  private startPromise: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
 
   constructor(private readonly options: PythonEngineOptions) {}
 
   async start(): Promise<void> {
+    if (this.startPromise) {
+      return this.startPromise;
+    }
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
+    this.startPromise = this.startInternal().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async startInternal(): Promise<void> {
     if (this.child) {
       return;
     }
@@ -46,6 +61,23 @@ export class PythonEngineProcess {
   }
 
   async stop(): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+    this.stopPromise = this.stopInternal().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
+  }
+
+  private async stopInternal(): Promise<void> {
+    if (this.startPromise) {
+      try {
+        await this.startPromise;
+      } catch {
+        // Ignore startup failures while stopping.
+      }
+    }
     if (this.usingExternalServer) {
       this.usingExternalServer = false;
       return;
@@ -136,7 +168,16 @@ export class PythonEngineProcess {
 
   private resolvePythonLaunchers(): PythonLauncher[] {
     const venvPython = path.join(this.options.workingDir, ".venv", "Scripts", "python.exe");
+    const bundledPython = path.join(this.options.workingDir, "python", "python.exe");
     const launchers: PythonLauncher[] = [];
+
+    if (existsSync(bundledPython)) {
+      launchers.push({
+        bin: bundledPython,
+        args: ["-m", "app.main"],
+        label: "bundled python"
+      });
+    }
 
     if (existsSync(venvPython)) {
       launchers.push({
