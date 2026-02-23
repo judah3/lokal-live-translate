@@ -22,6 +22,8 @@ const initialState: CaptureState = {
   rms: 0,
   latencyMs: 0,
   partialText: "",
+  partialPhase: undefined,
+  partialConfidence: undefined,
   partialTranslationText: "",
   rawTranscriptLines: [],
   transcriptLines: [],
@@ -210,6 +212,8 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
         transcriptLines,
         translationLines,
         partialText: transitionedToIdle ? "" : prev.partialText,
+        partialPhase: transitionedToIdle ? undefined : prev.partialPhase,
+        partialConfidence: transitionedToIdle ? undefined : prev.partialConfidence,
         partialTranslationText: transitionedToIdle ? "" : prev.partialTranslationText,
         runtimeDevice: String(msg.payload.device ?? prev.runtimeDevice ?? ""),
         runtimeComputeType: String(msg.payload.computeType ?? prev.runtimeComputeType ?? "")
@@ -226,6 +230,8 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
       return {
         ...prev,
         partialText: String(msg.payload.text ?? ""),
+        partialPhase: toPartialPhase(msg.payload.phase, prev.partialPhase),
+        partialConfidence: toFiniteNumber(msg.payload.confidence, prev.partialConfidence),
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       };
     case "transcription_raw":
@@ -273,6 +279,8 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
         return {
           ...prev,
           partialText: "",
+          partialPhase: undefined,
+          partialConfidence: undefined,
           latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
         };
       }
@@ -300,6 +308,8 @@ function reduceState(prev: CaptureState, msg: EngineEvent, liveCaptionMode: bool
             : { ...prev.pendingTranslationSentenceIds, [sentenceId]: true }
           : prev.pendingTranslationSentenceIds,
         partialText: "",
+        partialPhase: undefined,
+        partialConfidence: undefined,
         partialTranslationText: "",
         latencyMs: Number(msg.payload.latencyMs ?? prev.latencyMs)
       }, maxLines);
@@ -447,6 +457,30 @@ function toModelStatus(
   const v = String(value ?? "");
   if (v === "not_downloaded" || v === "downloading" || v === "ready") {
     return v;
+  }
+  return fallback;
+}
+
+function toPartialPhase(
+  value: unknown,
+  fallback?: "interim" | "refined"
+): "interim" | "refined" | undefined {
+  const v = String(value ?? "");
+  if (v === "interim" || v === "refined") {
+    return v;
+  }
+  return fallback;
+}
+
+function toFiniteNumber(value: unknown, fallback?: number): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
   }
   return fallback;
 }

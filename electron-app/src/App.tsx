@@ -159,6 +159,7 @@ export function App() {
       : undefined;
   const transcriptLines = settings.enableRawWhisper ? state.rawTranscriptLines : state.transcriptLines;
   const translationLines = state.translationLines;
+  const transcriptionPartialLabel = formatTranscriptionPartialLabel(state.partialPhase, state.partialConfidence);
   const currentTranscriptFinal = String(transcriptLines[transcriptLines.length - 1] ?? "").trim();
   const currentTranslationFinal = String(translationLines[translationLines.length - 1] ?? "").trim();
   const retainedTranscriptFinal = useRetainedCaptionLine(currentTranscriptFinal, liveCaptionMode);
@@ -244,7 +245,7 @@ export function App() {
               title="Live Transcription"
               lines={transcriptLines}
               partial={state.partialText}
-              partialLoadingLabel="Transcribing..."
+              partialLoadingLabel={transcriptionPartialLabel}
               captionMode={liveCaptionMode}
               speechActive={activeAudio}
               currentFinalText={currentTranscriptFinal}
@@ -456,4 +457,20 @@ function normalizeTranslationModelForPair(settings: AppSettings): AppSettings {
   }
 
   return { ...settings, translationModel: NLLB_DEFAULT_MODEL };
+}
+
+function formatTranscriptionPartialLabel(
+  phase?: "interim" | "refined",
+  confidence?: number
+): string {
+  const score = typeof confidence === "number" && Number.isFinite(confidence)
+    ? `${Math.round(Math.max(0, Math.min(1, confidence)) * 100)}%`
+    : "";
+  if (phase === "interim") {
+    return score ? `Interim ${score}` : "Interim";
+  }
+  if (phase === "refined") {
+    return score ? `Refined ${score}` : "Refined";
+  }
+  return "Transcribing...";
 }

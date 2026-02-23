@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 
 SAMPLE_RATE = 16000
 MAX_RING_SECONDS = 8
-INFER_WINDOW_SECONDS = 3.2
+MICRO_INFER_WINDOW_SECONDS = 0.45
+CONTEXT_INFER_WINDOW_SECONDS = 2.4
 MIN_INFER_SECONDS = 0.18
-INFER_INTERVAL_SECONDS = 0.12
+MICRO_INFER_INTERVAL_SECONDS = 0.16
+CONTEXT_INFER_INTERVAL_SECONDS = 0.4
 AUDIO_ACTIVE_ON_RMS_THRESHOLD = 0.0009
 AUDIO_ACTIVE_OFF_RMS_THRESHOLD = 0.00045
 RMS_EMA_ALPHA = 0.2
@@ -36,6 +38,8 @@ FORCED_FINALIZE_INTERVAL_SECONDS = 5.5
 FORCED_FINALIZE_MIN_WORDS = 18
 MAX_PARTIAL_TRANSLATION_CHARS = 320
 PARTIAL_STALL_FINALIZE_SECONDS = 1.6
+PARTIAL_TRANSLATION_CONFIDENCE_THRESHOLD = 0.40
+FINAL_TRANSLATION_CONFIDENCE_THRESHOLD = 0.40
 WS_PING_INTERVAL_SECONDS = 20
 WS_PING_TIMEOUT_SECONDS = 90
 
@@ -67,6 +71,7 @@ class EngineServer:
         self._last_forced_finalize_ts = 0.0
         self._last_partial_change_ts = 0.0
         self._latest_segment_timestamps: list[dict[str, object]] = []
+        self._latest_partial_confidence: float = 0.0
         self._final_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=200)
         self._partial_translation_queue: asyncio.Queue[tuple[int, str, RuntimeConfig, int]] = asyncio.Queue(maxsize=1)
         self._partial_translation_seq = 0
@@ -238,6 +243,7 @@ class EngineServer:
             self._last_forced_finalize_ts = 0.0
             self._last_partial_change_ts = 0.0
             self._latest_segment_timestamps = []
+            self._latest_partial_confidence = 0.0
             self._partial_translation_seq = 0
             self._recent_finalized.clear()
             while not self._partial_translation_queue.empty():
@@ -277,7 +283,8 @@ class EngineServer:
 
     async def _audio_processor(self) -> None:
         ring = np.zeros(0, dtype=np.float32)
-        last_infer = 0.0
+        last_micro_infer = 0.0
+        last_context_infer = 0.0
 
         while True:
             chunk = await self._audio_queue.get()
@@ -297,18 +304,27 @@ class EngineServer:
                 ring = ring[-max_samples:]
 
             now = time.perf_counter()
-            if now - last_infer < INFER_INTERVAL_SECONDS or ring.size < int(SAMPLE_RATE * MIN_INFER_SECONDS):
+            if ring.size < int(SAMPLE_RATE * MIN_INFER_SECONDS):
                 continue
 
-            last_infer = now
             config = await self._config_store.get()
 
             try:
-                infer_samples = int(SAMPLE_RATE * INFER_WINDOW_SECONDS)
-                infer_audio = ring[-infer_samples:] if ring.size > infer_samples else ring
-                transcript_result = await self._transcriber.transcribe(infer_audio.copy(), config)
-                await self._emit_runtime_status()
-                await self._process_transcript(transcript_result, config)
+                if now - last_micro_infer >= MICRO_INFER_INTERVAL_SECONDS:
+                    micro_samples = int(SAMPLE_RATE * MICRO_INFER_WINDOW_SECONDS)
+                    micro_audio = ring[-micro_samples:] if ring.size > micro_samples else ring
+                    micro_result = await self._transcriber.transcribe(micro_audio.copy(), config)
+                    await self._emit_runtime_status()
+                    await self._process_transcript(micro_result, config, phase="interim")
+                    last_micro_infer = now
+
+                if now - last_context_infer >= CONTEXT_INFER_INTERVAL_SECONDS:
+                    context_samples = int(SAMPLE_RATE * CONTEXT_INFER_WINDOW_SECONDS)
+                    context_audio = ring[-context_samples:] if ring.size > context_samples else ring
+                    context_result = await self._transcriber.transcribe(context_audio.copy(), config)
+                    await self._emit_runtime_status()
+                    await self._process_transcript(context_result, config, phase="refined")
+                    last_context_infer = now
             except Exception as exc:
                 logger.exception("Processing error")
                 await self._broadcast_error(str(exc))
@@ -369,17 +385,35 @@ class EngineServer:
                 await self._finalize_pending_partial(config)
                 self._last_partial_change_ts = now
 
-    async def _process_transcript(self, transcript_result: dict[str, Any], config: RuntimeConfig) -> None:
+    async def _process_transcript(self, transcript_result: dict[str, Any], config: RuntimeConfig, phase: str) -> None:
         raw_text = self._nlp.normalize_text(str(transcript_result.get("text", "")))
         segments = transcript_result.get("segments", [])
         self._latest_segment_timestamps = segments if isinstance(segments, list) else []
+        confidence = self._estimate_transcription_confidence(self._latest_segment_timestamps)
+        self._latest_partial_confidence = confidence
         if not raw_text:
             return
 
         latency_ms = int((time.perf_counter() - self._last_audio_ts) * 1000) if self._last_audio_ts else 0
+        if phase == "interim":
+            if not config.translation_only_mode:
+                await self._broadcast(
+                    {
+                        "type": "transcription_partial",
+                        "payload": {
+                            "text": raw_text,
+                            "latencyMs": latency_ms,
+                            "timestamps": self._latest_segment_timestamps,
+                            "phase": "interim",
+                            "confidence": confidence,
+                        },
+                    }
+                )
+            return
+
         segment_finalized = self._extract_stable_segment_sentences(self._latest_segment_timestamps)
         if segment_finalized:
-            await self._emit_finalized_sentences(segment_finalized, config, latency_ms)
+            await self._emit_finalized_sentences(segment_finalized, config, latency_ms, confidence)
 
         stable_partial = self._stabilizer.process_partial(raw_text)
 
@@ -405,17 +439,27 @@ class EngineServer:
                             "text": stable_partial,
                             "latencyMs": latency_ms,
                             "timestamps": self._latest_segment_timestamps,
+                            "phase": "refined",
+                            "confidence": confidence,
                         },
                     }
                 )
-            await self._enqueue_partial_translation(stable_partial, config, latency_ms)
+            if confidence >= PARTIAL_TRANSLATION_CONFIDENCE_THRESHOLD:
+                await self._enqueue_partial_translation(stable_partial, config, latency_ms)
+            else:
+                await self._broadcast(
+                    {
+                        "type": "translation_partial",
+                        "payload": {"text": "", "latencyMs": latency_ms},
+                    }
+                )
 
         if self._should_force_finalize(stable_partial):
             forced = self._stabilizer.process_final(stable_partial, silence=False, vad_end=False)
             forced_finalized = [str(x) for x in forced.get("finalized", []) if str(x).strip()]
             if forced_finalized:
                 self._last_forced_finalize_ts = time.perf_counter()
-                await self._emit_finalized_sentences(forced_finalized, config, latency_ms)
+                await self._emit_finalized_sentences(forced_finalized, config, latency_ms, confidence)
             next_partial = str(forced.get("partial", "")).strip()
             if next_partial != self._latest_stable_partial:
                 self._latest_stable_partial = next_partial
@@ -428,14 +472,24 @@ class EngineServer:
                                 "text": next_partial,
                                 "latencyMs": latency_ms,
                                 "timestamps": self._latest_segment_timestamps,
+                                "phase": "refined",
+                                "confidence": confidence,
                             },
                         }
                     )
-                await self._enqueue_partial_translation(next_partial, config, latency_ms)
+                if confidence >= PARTIAL_TRANSLATION_CONFIDENCE_THRESHOLD:
+                    await self._enqueue_partial_translation(next_partial, config, latency_ms)
+                else:
+                    await self._broadcast(
+                        {
+                            "type": "translation_partial",
+                            "payload": {"text": "", "latencyMs": latency_ms},
+                        }
+                    )
 
         finalized = self._stabilizer.consume_pending_finalized()
         if finalized:
-            await self._emit_finalized_sentences(finalized, config, latency_ms)
+            await self._emit_finalized_sentences(finalized, config, latency_ms, confidence)
 
         # Do not finalize on every overlapping decode pass; this causes repeated
         # short fragments to be emitted as new lines. Finalization is handled on
@@ -479,7 +533,7 @@ class EngineServer:
         final_result = self._stabilizer.process_final(self._latest_stable_partial, silence=True, vad_end=False)
         finalized = [str(x) for x in final_result.get("finalized", []) if str(x).strip()]
         if finalized:
-            await self._emit_finalized_sentences(finalized, config, latency_ms)
+            await self._emit_finalized_sentences(finalized, config, latency_ms, self._latest_partial_confidence)
 
         next_partial = str(final_result.get("partial", "")).strip()
         self._latest_stable_partial = next_partial
@@ -487,7 +541,12 @@ class EngineServer:
             await self._broadcast(
                 {
                     "type": "transcription_partial",
-                    "payload": {"text": next_partial, "latencyMs": latency_ms},
+                    "payload": {
+                        "text": next_partial,
+                        "latencyMs": latency_ms,
+                        "phase": "refined",
+                        "confidence": self._latest_partial_confidence,
+                    },
                 }
             )
         await self._broadcast(
@@ -497,7 +556,9 @@ class EngineServer:
             }
         )
 
-    async def _emit_finalized_sentences(self, sentences: list[str], config: RuntimeConfig, latency_ms: int) -> None:
+    async def _emit_finalized_sentences(
+        self, sentences: list[str], config: RuntimeConfig, latency_ms: int, confidence: float
+    ) -> None:
         for final_sentence in sentences:
             if not final_sentence:
                 continue
@@ -527,7 +588,8 @@ class EngineServer:
                 )
             if self._final_translation_queue.full():
                 _ = self._final_translation_queue.get_nowait()
-            await self._final_translation_queue.put((sentence_id, final_sentence, config, latency_ms))
+            if confidence >= FINAL_TRANSLATION_CONFIDENCE_THRESHOLD:
+                await self._final_translation_queue.put((sentence_id, final_sentence, config, latency_ms))
 
     def _remember_final(self, sentence: str) -> None:
         normalized = self._normalize_sentence(sentence)
@@ -589,6 +651,38 @@ class EngineServer:
         clipped = value[-MAX_PARTIAL_TRANSLATION_CHARS:]
         boundary = clipped.find(" ")
         return clipped[boundary + 1 :].strip() if boundary >= 0 else clipped
+
+    def _estimate_transcription_confidence(self, segments: list[dict[str, object]]) -> float:
+        if not segments:
+            return 0.0
+        weighted_total = 0.0
+        weight_sum = 0.0
+        for segment in segments:
+            conf = self._segment_confidence(segment)
+            start = segment.get("start")
+            end = segment.get("end")
+            if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+                duration = max(0.12, float(end) - float(start))
+            else:
+                duration = max(0.12, len(str(segment.get("text", ""))) / 16.0)
+            weighted_total += conf * duration
+            weight_sum += duration
+        if weight_sum <= 0:
+            return 0.0
+        value = weighted_total / weight_sum
+        return max(0.0, min(1.0, value))
+
+    def _segment_confidence(self, segment: dict[str, object]) -> float:
+        avg_logprob_raw = segment.get("avg_logprob")
+        no_speech_raw = segment.get("no_speech_prob")
+        avg_logprob = float(avg_logprob_raw) if isinstance(avg_logprob_raw, (int, float)) else -1.5
+        no_speech_prob = float(no_speech_raw) if isinstance(no_speech_raw, (int, float)) else 1.0
+
+        # Map typical avg_logprob range [-1.5, -0.1] to [0, 1].
+        logprob_score = (avg_logprob + 1.5) / 1.4
+        logprob_score = max(0.0, min(1.0, logprob_score))
+        speech_score = max(0.0, min(1.0, 1.0 - no_speech_prob))
+        return (0.65 * logprob_score) + (0.35 * speech_score)
 
     async def _partial_translation_worker(self) -> None:
         while True:

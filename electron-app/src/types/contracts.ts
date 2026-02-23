@@ -37,6 +37,8 @@ export interface CaptureState {
   rms?: number;
   latencyMs: number;
   partialText: string;
+  partialPhase?: "interim" | "refined";
+  partialConfidence?: number;
   partialTranslationText: string;
   rawTranscriptLines: string[];
   transcriptLines: string[];
